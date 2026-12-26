@@ -1,11 +1,6 @@
-Includes the previous update. Copy into the repository root; your workflow is not touched.
+Includes all earlier updates. Copy into the repository root, keeping folders; your workflow is not touched.
 
-ADD:
   src/util.ts
-  src/forms.ts
-  src/parts.tsx
-  tests/core.test.ts
-REPLACE:
   src/App.tsx
   src/agents/engine.ts
   src/More.tsx
@@ -13,6 +8,12 @@ REPLACE:
   src/types.ts
   src/reminders.ts
   src/agents/online.ts
+  src/forms.ts
+  src/parts.tsx
   Cloudflare-worker/index.js
   Cloudflare-worker/wrangler.toml
   package.json
+  tests/core.test.ts
+  src/data.ts
+  src/styles.css
+  src/extract.ts
