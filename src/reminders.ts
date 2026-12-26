@@ -51,7 +51,12 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
       }
     }
   }
+  const session = data.settings.session;
+  if (session && session.end > now.getTime()) out.push({ id: reminderId("session"), title: "LIFE OS timer", body: "Time is up.", schedule: { at: new Date(session.end), allowWhileIdle: true } });
+  out.push({ id: reminderId("review"), title: "LIFE OS weekly review", body: "What worked, what didn't, what will you change?", schedule: { on: { weekday: 1, hour: 18, minute: 0 }, allowWhileIdle: true } });
   for (const m of data.medications) {
+    const refill = toDateTime(m.refill, "09:00");
+    if (refill && refill > now) out.push({ id: reminderId("refill:" + m.id), title: "LIFE OS reminder", body: "A refill is due. Open the app.", schedule: { at: refill, allowWhileIdle: true } });
     const at = toDateTime("2000-01-01", m.time);
     if (!at) continue;
     out.push({

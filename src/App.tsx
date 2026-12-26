@@ -10,50 +10,15 @@ import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
 import Coach from "./Coach";
+import { FORMS, defaults, type Kind, type ListKey } from "./forms";
+import { Findings, Report, Setting } from "./parts";
+import { TextToSpeech } from "@capacitor-community/text-to-speech";
+import { total, uid } from "./util";
 import More from "./More";
 import type { Data, AgentId, Task, Action, Profile } from "./types";
 
 const icons: any = { more: Wallet, today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
-const uid = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const total = (rows: any[]) => rows.reduce((s, x) => s + Number(x.amount || 0), 0);
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
-
-type Kind = "task" | "expense" | "income" | "budget" | "bible" | "study" | "goal" | "checkin" | "meal" | "med" | "prayer" | "journal" | "skincare" | "relationship" | "habit" | "document" | "watch";
-type ListKey = "tasks" | "expenses" | "income" | "budgets" | "bibleReadings" | "study" | "goals" | "checkins" | "meals" | "medications" | "prayers" | "journal" | "habits" | "documents" | "watchlist" | "memory";
-type FieldDef = { k: string; label: string; type?: string; options?: string[]; required?: boolean };
-
-const AREAS = ["Personal", "Study", "Career", "Health", "Finance", "Spiritual", "Relationships", "Digital"];
-const note = (label: string): FieldDef[] => [{ k: "title", label: "Title", required: true }, { k: "note", label }, { k: "date", label: "Date", type: "date" }];
-
-const FORMS: Record<Kind, { list: ListKey; name: string; fields: FieldDef[] }> = {
-  task: { list: "tasks", name: "task", fields: [{ k: "title", label: "Task title", required: true }, { k: "area", label: "Area", options: AREAS }, { k: "due", label: "Due date", type: "date", required: true }, { k: "time", label: "Time", type: "time", required: true }, { k: "priority", label: "Priority", options: ["normal", "low", "high", "urgent"] }, { k: "repeat", label: "Repeat", options: ["None", "Daily", "Weekly"] }, { k: "remind", label: "Remind me", type: "checkbox" }] },
-  expense: { list: "expenses", name: "expense", fields: [{ k: "label", label: "Description", required: true }, { k: "amount", label: "Amount ₹", type: "number", required: true }, { k: "date", label: "Date", type: "date" }, { k: "category", label: "Category" }] },
-  income: { list: "income", name: "income", fields: [{ k: "label", label: "Description", required: true }, { k: "amount", label: "Amount ₹", type: "number", required: true }, { k: "date", label: "Date", type: "date" }] },
-  budget: { list: "budgets", name: "monthly budget", fields: [{ k: "category", label: "Budget category", required: true }, { k: "amount", label: "Monthly limit ₹", type: "number", required: true }, { k: "month", label: "Month", type: "month" }] },
-  bible: { list: "bibleReadings", name: "Bible reading", fields: [{ k: "passage", label: "Passage (e.g. John 3:16-21)", required: true }, { k: "date", label: "Reading date", type: "date" }, { k: "reflection", label: "Reflection / notes" }] },
-  study: { list: "study", name: "study item", fields: [{ k: "title", label: "Assignment / subject", required: true }, { k: "type", label: "Type", options: ["Assignment", "Exam", "Revision", "Course"] }, { k: "due", label: "Due date", type: "date" }] },
-  goal: { list: "goals", name: "goal", fields: [{ k: "title", label: "Goal", required: true }, { k: "area", label: "Area", options: AREAS }, { k: "target", label: "Target date", type: "date" }] },
-  checkin: { list: "checkins", name: "check-in", fields: [{ k: "date", label: "Date", type: "date" }, { k: "mood", label: "Mood", options: ["", "1", "2", "3", "4", "5"] }, { k: "sleepHours", label: "Sleep hours", type: "number" }, { k: "energy", label: "Energy", options: ["", "1", "2", "3", "4", "5"] }, { k: "note", label: "Notes" }] },
-  meal: { list: "meals", name: "meal", fields: [{ k: "name", label: "Meal", required: true }, { k: "calories", label: "Estimated calories", type: "number" }, { k: "date", label: "Date", type: "date" }] },
-  med: { list: "medications", name: "medication", fields: [{ k: "name", label: "Medicine name", required: true }, { k: "instruction", label: "Prescription instruction" }, { k: "time", label: "Reminder time", type: "time", required: true }] },
-  prayer: { list: "prayers", name: "prayer note", fields: note("Note") },
-  journal: { list: "journal", name: "journal entry", fields: note("Note") },
-  skincare: { list: "journal", name: "skincare note", fields: note("Product / reaction / notes") },
-  relationship: { list: "journal", name: "relationship reflection", fields: note("Note") },
-  habit: { list: "habits", name: "habit", fields: [{ k: "name", label: "Habit name", required: true }, { k: "area", label: "Area", options: AREAS }, { k: "time", label: "Preferred time", type: "time" }] },
-  document: { list: "documents", name: "document note", fields: [{ k: "name", label: "Document title", required: true }, { k: "notes", label: "Summary / action items" }] },
-  watch: { list: "watchlist", name: "watchlist item", fields: [{ k: "symbol", label: "Ticker / research topic", required: true }, { k: "note", label: "Research notes" }] },
-};
-
-const defaults = (kind: Kind): any => {
-  const base: any = { date: today() };
-  if (kind === "task") return { ...base, due: today(), time: "09:00", priority: "normal", area: "Personal", repeat: "None", remind: true };
-  if (kind === "study") return { ...base, due: today(), type: "Assignment" };
-  if (kind === "med") return { ...base, time: "09:00" };
-  if (kind === "budget") return { ...base, month: thisMonth() };
-  if (kind === "goal" || kind === "habit") return { ...base, area: "Personal" };
-  return base;
-};
 
 export default function App() {
   const [d, setData] = useState<Data>(load);
@@ -88,7 +53,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     syncReminders(d).then(problem => { if (problem) setToast(problem); });
-  }, [d.tasks, d.medications, d.settings.notifications, day, wake]);
+  }, [d.tasks, d.medications, d.settings.notifications, d.settings.session, day, wake]);
   useEffect(() => {
     if (!toast) return;
     const x = setTimeout(() => setToast(""), 3500);
@@ -145,7 +110,7 @@ export default function App() {
     let reply = "";
     let suggestions: Action[] = [];
     try {
-      if (d.settings.online) {
+      if (d.settings.online && !/\b(my update|update me|briefing)\b/i.test(msg)) {
         const answer = await askOnline(d, authToken, msg, options);
         reply = answer.text;
         suggestions = answer.actions;
@@ -174,7 +139,7 @@ export default function App() {
     <label>{label}
       {options
         ? <select value={d.settings.profile[k]} onChange={e => settings({ profile: { ...d.settings.profile, [k]: e.target.value } })}>{options.map(o => <option key={o} value={o}>{o}</option>)}</select>
-        : <input type={type} value={d.settings.profile[k]} onChange={e => settings({ profile: { ...d.settings.profile, [k]: e.target.value.slice(0, 500) } })} />}
+        : <input type={type} value={d.settings.profile[k] ?? ""} onChange={e => settings({ profile: { ...d.settings.profile, [k]: e.target.value.slice(0, 500) } })} />}
     </label>
   );
 
@@ -303,6 +268,7 @@ export default function App() {
                   <div key={m.id} className={"bubble " + m.role}>
                     <small>{m.role === "user" ? "YOU" : (m.agent || "Central Brain").toUpperCase()}</small>
                     <p>{m.content}</p>
+                    {m.role === "assistant" && <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: "en-US" }).catch(() => setToast("Voice is not available."))}>Listen</button>}
                     {(m.actions || []).map((a: Action) => (
                       <div className="suggestion" key={a.id}>
                         <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : `Remember: ${a.text}`}</span>
@@ -462,6 +428,12 @@ export default function App() {
                 {profileField("sleep", "I sleep at", "time")}
                 {profileField("focus", "My best focus time")}
                 {profileField("instructions", "How I like to work")}
+                {profileField("goals", "My top 3 goals")}
+                {profileField("routine", "My daily routine")}
+                {profileField("forget", "What I often forget")}
+                {profileField("interests", "My interests")}
+                {profileField("food", "Food preferences and allergies")}
+                {profileField("skin", "Skin type and concerns")}
               </div>
             </div>
             <h2>What the AI remembers</h2>
@@ -483,12 +455,3 @@ export default function App() {
   );
 }
 
-function Report({ title, rows }: { title: string; rows: string[] }) {
-  return <div className="card"><h3>{title}</h3>{rows.map(x => <div className="list-row" key={x}>{x}</div>)}</div>;
-}
-function Findings({ findings }: { findings: any[] }) {
-  return <div className="grid">{findings.map(f => <div className="card" key={f.id}><small>{AGENTS.find(a => a.id === f.agentId)?.name} · {f.priority}</small><h3>{f.title}</h3><p>{f.detail}</p></div>)}{!findings.length && <p className="muted">No findings. Run agents to review your records.</p>}</div>;
-}
-function Setting({ title, detail, value, change }: { title: string; detail: string; value: boolean; change: (v: boolean) => void }) {
-  return <div className="setting"><div><b>{title}</b><small>{detail}</small></div><input type="checkbox" checked={value} onChange={e => change(e.target.checked)} /></div>;
-}

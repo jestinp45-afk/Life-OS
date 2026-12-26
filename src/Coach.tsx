@@ -1,7 +1,9 @@
+import { CapacitorHttp } from "@capacitor/core";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { byPriority, runAll } from "./agents/engine";
 import { addDays, today, toDateTime } from "./dates";
+import { uid } from "./util";
 import type { Data } from "./types";
 
 type Act = { title: string; min: number; energy: number; steps: string };
@@ -12,11 +14,34 @@ const ACTS: Act[] = [
   { title: "Vocabulary practice", min: 5, energy: 1, steps: "Read today's word. Say it aloud. Use it in two sentences." },
   { title: "Money check", min: 10, energy: 2, steps: "Add today's spending. Compare with your budget." },
 ];
-const WORDS = [["resilient", "recovers quickly from difficulty"], ["concise", "short and clear"], ["advocate", "to publicly support"], ["consensus", "general agreement"], ["mitigate", "to make less harmful"], ["equitable", "fair to everyone"], ["diligent", "careful and hard-working"], ["pragmatic", "practical"], ["delegate", "a representative"], ["sustainable", "able to continue without harm"]];
+const WORDS = [["resilient", "recovers quickly from difficulty"], ["concise", "short and clear"], ["advocate", "to publicly support"], ["consensus", "general agreement"], ["mitigate", "to make less harmful"], ["equitable", "fair to everyone"], ["diligent", "careful and hard-working"], ["pragmatic", "practical"], ["delegate", "a representative"], ["sustainable", "able to continue without harm"], ["transparent", "open and honest"], ["collaborate", "work together"], ["mandate", "official authority to act"], ["allocate", "set aside for a purpose"], ["credible", "believable"], ["initiative", "a new plan of action"], ["inclusive", "open to everyone"], ["verify", "check that something is true"]];
 const LESSONS = ["Medical: your heart is a pump. One side sends blood to the lungs, the other to the body.", "Security: phishing is a fake message that tricks you into giving away secrets. Check the sender and link.", "Medical: antibiotics act against bacteria, not viruses such as the common cold.", "Security: only test systems you own or have written permission to test.", "Medical: vaccines train your immune system to recognise a germ before you meet it.", "Security: a password manager and two-step sign-in stop many account takeovers."];
+LESSONS.push(
+  "Medical: blood pressure is the force of blood against artery walls.",
+  "Security: install updates quickly, because many of them close known holes.",
+  "Medical: insulin helps move sugar from your blood into your cells.",
+  "Security: encryption scrambles data so that only someone with the key can read it.",
+  "Medical: washing hands with soap removes many germs.",
+  "Security: a firewall controls which network connections are allowed.",
+  "Medical: your kidneys filter blood and make urine.",
+  "Security: keep a backup that is separate from your device.",
+);
 const ROADMAP = ["Pick one organisation and read its current vacancies", "List the degree, experience and languages those roles ask for", "Practise English writing for 20 minutes", "Find one volunteering or internship option", "Update your CV with one achievement"];
 // Typical Indian produce; it varies by region.
-const season = (m: number) => m >= 10 || m <= 1 ? "guava, orange, amla, carrot, spinach, peas" : m <= 5 ? "mango, watermelon, cucumber, bottle gourd" : "jamun, pear, pomegranate, ridge gourd, okra";
+// Broad regional guide; local markets differ.
+const season = (date: Date, city?: { name: string; lat: number }) => {
+  const m = date.getMonth();
+  if (city && /India$/.test(city.name)) {
+    const south = city.lat < 20;
+    if (m >= 10 || m <= 1) return south ? "banana, papaya, sapota, drumstick, beans" : "guava, orange, amla, carrot, spinach, peas";
+    if (m <= 5) return south ? "mango, jackfruit, watermelon, cucumber" : "mango, muskmelon, bottle gourd, cucumber";
+    return "jamun, pear, pomegranate, ridge gourd, okra";
+  }
+  if (!city) return "set your city above for a regional list";
+  if (Math.abs(city.lat) < 23.5) return "banana, papaya, pineapple, leafy greens";
+  const s = city.lat < 0 ? (m + 6) % 12 : m;
+  return s >= 2 && s <= 4 ? "asparagus, peas, strawberries" : s >= 5 && s <= 7 ? "tomatoes, berries, peaches" : s >= 8 && s <= 10 ? "apples, pears, pumpkin" : "citrus, cabbage, root vegetables";
+};
 
 export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetStateAction<Data>> }) {
   const [time, setTime] = useState(25);
@@ -28,14 +53,13 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
   const [review, setReview] = useState(["", "", ""]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
-  const note = (x: object) => setData(a => ({ ...a, log: [{ id: crypto.randomUUID(), date: today(), ...x }, ...a.log].slice(0, 2000) }));
+  const note = (x: object) => setData(a => ({ ...a, log: [{ id: uid(), date: today(), ...x }, ...a.log].slice(0, 2000) }));
   const settings = (x: Partial<Data["settings"]>) => setData(a => ({ ...a, settings: { ...a.settings, ...x } }));
-  const addTask = (title: string) => setData(a => ({ ...a, tasks: [{ id: crypto.randomUUID(), title, area: "Personal", due: today(), time: "18:00", priority: "normal", repeat: "None", done: false, remind: true }, ...a.tasks] }));
+  const addTask = (title: string) => setData(a => ({ ...a, tasks: [{ id: uid(), title, area: "Personal", due: today(), time: "18:00", priority: "normal", repeat: "None", done: false, remind: true }, ...a.tasks] }));
 
   const low = energy === 1;
-  const due = d.tasks.filter(t => !t.done && t.due <= today()).sort((a, b) => a.due.localeCompare(b.due) || a.time.localeCompare(b.time));
   const rank = { urgent: 0, high: 1, normal: 2, low: 3 };
-  due.sort((a, b) => rank[a.priority] - rank[b.priority]);
+  const due = d.tasks.filter(t => !t.done && t.due <= today()).sort((a, b) => rank[a.priority] - rank[b.priority] || a.due.localeCompare(b.due) || a.time.localeCompare(b.time));
   const findings = runAll(d).flatMap(r => r.findings).sort(byPriority);
   // Suggestions you liked move up; ones you skipped move down.
   const score = (a: Act) => d.log.filter(l => l.title === a.title).reduce((s, l) => s + (l.result === "Good" ? 2 : l.result === "Skipped" ? -1 : 0), 0);
@@ -65,8 +89,25 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
         get(`https://api.open-meteo.com/v1/forecast?${at}&current=temperature_2m,apparent_temperature,precipitation`),
         get(`https://air-quality-api.open-meteo.com/v1/air-quality?${at}&current=us_aqi,pm2_5`),
       ]);
-      setSky(`${place.name}: ${w.current.temperature_2m}°C (feels ${w.current.apparent_temperature}°C), rain ${w.current.precipitation} mm, air quality index ${air.current.us_aqi} (US), PM2.5 ${air.current.pm2_5}. Data: Open-Meteo.`);
+      const text = `${place.name} (${today()}): ${w.current.temperature_2m}°C (feels ${w.current.apparent_temperature}°C), rain ${w.current.precipitation} mm, air quality index ${air.current.us_aqi} (US), PM2.5 ${air.current.pm2_5}. Data: Open-Meteo.`;
+      setSky(text);
+      settings({ sky: text });
     } catch { setSky("Could not load. Check your internet."); }
+  };
+
+  const [news, setNews] = useState<{ title: string; summary: string }[]>([]);
+  const [newsNote, setNewsNote] = useState("");
+  const loadNews = async () => {
+    setNewsNote("Loading…");
+    try {
+      // Native request: the feed cannot be read by an ordinary browser page.
+      const r = await CapacitorHttp.get({ url: "https://news.un.org/feed/subscribe/en/news/all/rss.xml", responseType: "text" });
+      const plain = (s?: string | null) => (new DOMParser().parseFromString(s || "", "text/html").body.textContent || "").trim();
+      const items = Array.from(new DOMParser().parseFromString(r.data, "text/xml").querySelectorAll("item")).slice(0, 5)
+        .map(i => ({ title: plain(i.querySelector("title")?.textContent), summary: plain(i.querySelector("description")?.textContent).slice(0, 200) }));
+      setNews(items);
+      setNewsNote(items.length ? "Source: UN News" : "No headlines received.");
+    } catch { setNewsNote("Could not load news."); }
   };
 
   return <>
@@ -120,7 +161,10 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
     <div className="card"><h3>Surroundings</h3>
       <p className="muted">Tapping Update sends your city to Open-Meteo.</p>
       <div className="actions"><input placeholder={d.settings.city?.name || "Your city"} value={city} onChange={e => setCity(e.target.value)} /><button className="secondary" onClick={weather}>Update</button></div>
-      <p>In season (India, typical): {season(new Date().getMonth())}</p>
+      <p>In season: {season(new Date(), d.settings.city)}</p>
+      <button className="secondary" onClick={loadNews}>Latest UN news</button>
+      <p className="muted">{newsNote}</p>
+      {news.map(n => <div className="list-row" key={n.title}><b>{n.title}</b><br />{n.summary}</div>)}
       <p><a href="https://news.un.org" target="_blank" rel="noreferrer">UN News</a> · <a href="https://www.who.int/news" target="_blank" rel="noreferrer">WHO News</a></p>
     </div>
 

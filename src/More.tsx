@@ -1,6 +1,7 @@
 import { Share } from "@capacitor/share";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { thisMonth, today } from "./dates";
+import { total, uid } from "./util";
 import type { Data } from "./types";
 
 const SKIN = ["Gentle cleanse", "Moisturise", "Sunscreen (morning)", "Remove sunscreen (night)"];
@@ -13,13 +14,13 @@ export default function More({ d, setData }: { d: Data; setData: Dispatch<SetSta
   const [thing, setThing] = useState("");
   const [post, setPost] = useState("");
 
-  const add = (x: object) => setData(a => ({ ...a, log: [{ id: crypto.randomUUID(), date: today(), ...x }, ...a.log].slice(0, 2000) }));
+  const add = (x: object) => setData(a => ({ ...a, log: [{ id: uid(), date: today(), ...x }, ...a.log].slice(0, 2000) }));
   const drop = (id: string) => setData(a => ({ ...a, log: a.log.filter(l => l.id !== id) }));
   const change = (id: string, x: object) => setData(a => ({ ...a, log: a.log.map(l => l.id === id ? { ...l, ...x } : l) }));
   const of = (kind: string) => d.log.filter(l => l.kind === kind);
 
   const month = thisMonth();
-  const sum = (rows: any[]) => rows.filter(x => x.date?.startsWith(month)).reduce((s, x) => s + Number(x.amount || 0), 0);
+  const sum = (rows: any[]) => total(rows.filter(x => x.date?.startsWith(month)));
   const income = sum(d.income), spent = sum(d.expenses);
   const cats: Record<string, number> = {};
   d.expenses.filter(x => x.date?.startsWith(month)).forEach(x => { const c = x.category || "Uncategorised"; cats[c] = (cats[c] || 0) + Number(x.amount || 0); });
