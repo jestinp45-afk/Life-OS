@@ -1,4 +1,5 @@
 import { addDays, isToday, thisMonth, today } from "../dates";
+import { record } from "../extract";
 import { buildPatterns } from "../patterns";
 import type { Action, AgentId, Data, Group, Priority } from "../types";
 
@@ -15,7 +16,7 @@ export const GROUPS: [Group, string, string][] = [
 export const AGENT_GROUPS: Record<AgentId, Group[]> = {
   routine: ["tasks"], health: ["health"], medication: ["health"], diet: ["health"], sleep: ["health"], wellness: ["health"],
   finance: ["money"], study: ["study", "tasks"], career: ["study", "personal"], spiritual: ["personal"], relationships: ["personal", "tasks"],
-  skincare: ["health"], market: ["money"], digital: ["tasks"], documents: ["documents"], privacy: [],
+  skincare: ["health"], activity: ["health", "tasks"], market: ["money"], digital: ["tasks"], documents: ["documents"], privacy: [],
 };
 
 export const sharedGroups = (d: Data, agent?: AgentId): Group[] =>
@@ -68,6 +69,7 @@ export function parseReply(raw: string): { text: string; actions: Action[] } {
     const list = JSON.parse(tail.replace(/```(json)?/g, "").trim());
     for (const a of Array.isArray(list) ? list.slice(0, 8) : []) {
       const id = `${Date.now()}-${actions.length}`;
+      if (a?.type === "record") { const r = record(id, a.list, a.data); if (r) actions.push(r); }
       if (a?.type === "memory" && typeof a.text === "string" && a.text.trim()) actions.push({ id, type: "memory", text: cut(a.text.trim()) });
       if (a?.type === "task" && typeof a.title === "string" && a.title.trim()) {
         actions.push({
@@ -100,7 +102,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
       style: { name: data.settings.name, ...data.settings.profile, goals: undefined, routine: undefined, forget: undefined, interests: undefined, food: undefined, skin: undefined },
       memory: data.memory.slice(0, 30).map(m => cut(m.text)),
       history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.every((g: Group) => sharedGroups(data, options.agent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
-      context: buildContext(data, sharedGroups(data, options.agent)),
+      context: { ...buildContext(data, sharedGroups(data, options.agent)), surroundings: sharedGroups(data, options.agent).includes("personal") ? data.settings.sky : undefined },
     }),
   });
   const body = await res.json().catch(() => ({}));

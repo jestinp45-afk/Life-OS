@@ -116,6 +116,19 @@ const RULES: Record<AgentId, (d: Data) => Result> = {
       notes: rows.length && !rows.some(j => j.date >= addDays(today(), -7)) ? [["note", "low", "No skincare note this week", "Record products and any reaction."]] : [],
     };
   },
+  // Combines sleep, meals and energy to decide how hard today's activity should be.
+  activity: d => {
+    const last = latestCheckins(d)[0];
+    const recent = last && last.date >= addDays(today(), -1) ? last : undefined;
+    const reasons: string[] = [];
+    if (recent && Number(recent.sleepHours) > 0 && Number(recent.sleepHours) < 6) reasons.push("short sleep");
+    if (recent && Number(recent.energy) > 0 && Number(recent.energy) <= 2) reasons.push("low energy");
+    if (d.meals.some(m => m.date === today() && Number(m.calories) >= 800)) reasons.push("a large meal");
+    return {
+      hasData: d.checkins.length + d.meals.length > 0,
+      notes: reasons.length ? [["light", "normal", "Keep activity light today", `Because of ${reasons.join(", ")}: try an easy walk, gentle stretching or slow breathing, and an earlier bedtime.`]] : [],
+    };
+  },
   market: d => ({
     hasData: d.watchlist.length > 0,
     notes: d.watchlist.length ? [["review", "low", `${count(d.watchlist.length, "watchlist item")}`, "No live prices or news are connected. Verify figures at the source."]] : [],
