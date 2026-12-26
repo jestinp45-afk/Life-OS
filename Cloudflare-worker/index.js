@@ -153,6 +153,7 @@ export default {
         body: JSON.stringify({
           model,
           messages: [{ role: "system", content: system }, ...history, { role: "user", content: body.message }],
+          max_tokens: 2000,
         }),
       });
       if (!res.ok) return out({ error: `AI provider error (${res.status})` }, 502);
