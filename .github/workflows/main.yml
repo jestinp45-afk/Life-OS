@@ -28,19 +28,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '21'}
       - working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleRelease
-      - name: Sign APK
-        env:
-          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          test -n "$KS" && test -n "$PASS" || { echo "Signing secrets are missing"; exit 1; }
-          echo "$KS" | base64 -d > "$RUNNER_TEMP/k.jks"
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          $BT/zipalign -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/a.apk"
-          $BT/apksigner sign --ks "$RUNNER_TEMP/k.jks" --ks-key-alias lifeos --ks-pass env:PASS --key-pass env:PASS --out life-os.apk "$RUNNER_TEMP/a.apk"
-          rm "$RUNNER_TEMP/k.jks"
+        run: chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: life-os-apk
-          path: life-os.apk
+          name: life-os-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
