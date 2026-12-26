@@ -10,9 +10,10 @@ import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
 import Coach from "./Coach";
+import More from "./More";
 import type { Data, AgentId, Task, Action, Profile } from "./types";
 
-const icons: any = { today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
+const icons: any = { more: Wallet, today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
 const uid = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const total = (rows: any[]) => rows.reduce((s, x) => s + Number(x.amount || 0), 0);
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
@@ -283,6 +284,8 @@ export default function App() {
           </>}
 
           {page === "today" && <Coach d={d} setData={setData} />}
+
+          {page === "more" && <More d={d} setData={setData} />}
 
           {page === "brain" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}

@@ -1,3 +1,4 @@
+import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { byPriority, runAll } from "./agents/engine";
 import { addDays, today, toDateTime } from "./dates";
@@ -27,7 +28,7 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
   const [review, setReview] = useState(["", "", ""]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
-  const note = (x: object) => setData(a => ({ ...a, log: [{ id: crypto.randomUUID(), date: today(), ...x }, ...a.log].slice(0, 300) }));
+  const note = (x: object) => setData(a => ({ ...a, log: [{ id: crypto.randomUUID(), date: today(), ...x }, ...a.log].slice(0, 2000) }));
   const settings = (x: Partial<Data["settings"]>) => setData(a => ({ ...a, settings: { ...a.settings, ...x } }));
   const addTask = (title: string) => setData(a => ({ ...a, tasks: [{ id: crypto.randomUUID(), title, area: "Personal", due: today(), time: "18:00", priority: "normal", repeat: "None", done: false, remind: true }, ...a.tasks] }));
 
@@ -70,6 +71,10 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
 
   return <>
     <div className="card"><h3>Central Brain update</h3>
+      <div className="actions">
+        <button className="secondary" onClick={() => TextToSpeech.speak({ text: (due.length ? "Your tasks: " + due.slice(0, low ? 3 : 8).map(t => t.title).join(". ") : "No tasks due.") + ". " + sky, lang: "en-US" }).catch(() => alert("Voice is not available on this phone."))}>Read aloud</button>
+        <button className="secondary" onClick={() => TextToSpeech.stop().catch(() => {})}>Stop</button>
+      </div>
       {due.slice(0, low ? 3 : 8).map(t => <div className="list-row" key={t.id}>{t.priority} · {t.title} · {t.due < today() ? "overdue" : t.time}</div>)}
       {!due.length && <p className="muted">No tasks due.</p>}
       {!low && findings.slice(0, 5).map(f => <div className="list-row" key={f.id}>{f.title}: {f.detail}</div>)}
