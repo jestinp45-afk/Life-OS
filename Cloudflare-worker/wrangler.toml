@@ -3,10 +3,14 @@ main = "index.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-ALLOWED_ORIGIN = "https://your-app.example"
+# https://localhost is the Android app. Add your web address after a comma if you host one.
+ALLOWED_ORIGIN = "https://localhost"
+ALLOWED_EMAILS = ""      # your sign-in email; the server refuses everyone until this is set
+SUPABASE_URL = ""        # https://YOUR-PROJECT.supabase.co
+AI_PROVIDER_URL = ""     # your provider's chat completions address
+AI_MODEL = ""
 
 # Add secrets with `wrangler secret put`:
-# SUPABASE_JWT_SECRET
-# AI_PROVIDER_URL
 # AI_PROVIDER_KEY
-# Bind a KV namespace named RATE_LIMIT_KV for distributed rate limiting.
+# SUPABASE_JWT_SECRET   (older HS256 Supabase projects only)
+# Optional: bind a KV namespace named RATE_LIMIT_KV for rate limiting.
