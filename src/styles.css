@@ -5,3 +5,5 @@
 .list-row{display:flex;align-items:center;gap:6px}.list-row .grow{min-width:0;overflow-wrap:anywhere}
 .icon-btn{border:1px solid var(--border);background:transparent;color:inherit;border-radius:7px;padding:6px 8px;min-width:30px}.icon-btn.on{color:var(--accent);border-color:var(--accent)}
 .row>.grow{min-width:0;overflow-wrap:anywhere}
+.suggestion{display:flex;flex-wrap:wrap;align-items:center;gap:6px;border-top:1px solid var(--border);padding-top:8px;margin-top:8px;font-size:11px}.suggestion span{flex:1;min-width:150px}
+.settings form input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:9px;color:inherit}

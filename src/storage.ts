@@ -10,6 +10,11 @@ const KEY = "life-os-data-v1";
 // Fills in missing lists and tidies values saved by the earlier version.
 export function normalize(raw: any): Data {
   const d: any = { ...initial, ...raw, settings: { ...initial.settings, ...(raw?.settings || {}) } };
+  const old = raw?.settings || {};
+  d.settings.profile = { ...initial.settings.profile, ...old.profile };
+  d.settings.share = { ...initial.settings.share, ...old.share };
+  if (old.shareSensitive && !old.share) d.settings.share = { ...d.settings.share, tasks: true, study: true, health: true, money: true };
+  delete d.settings.shareSensitive;
   for (const [k, v] of Object.entries(initial)) {
     if (Array.isArray(v)) d[k] = Array.isArray(d[k]) ? d[k].filter((x: any) => x && typeof x === "object") : [];
   }

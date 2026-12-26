@@ -3,19 +3,21 @@ import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, Boo
 import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
-import { askOnline } from "./agents/online";
+import { askOnline, sharedGroups, GROUPS } from "./agents/online";
+import { buildPatterns } from "./patterns";
 import { authClient } from "./auth";
 import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
-import type { Data, AgentId, Task } from "./types";
+import type { Data, AgentId, Task, Action, Profile } from "./types";
 
 const icons: any = { home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
 const uid = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const total = (rows: any[]) => rows.reduce((s, x) => s + Number(x.amount || 0), 0);
+const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
 
 type Kind = "task" | "expense" | "income" | "budget" | "bible" | "study" | "goal" | "checkin" | "meal" | "med" | "prayer" | "journal" | "skincare" | "relationship" | "habit" | "document" | "watch";
-type ListKey = "tasks" | "expenses" | "income" | "budgets" | "bibleReadings" | "study" | "goals" | "checkins" | "meals" | "medications" | "prayers" | "journal" | "habits" | "documents" | "watchlist";
+type ListKey = "tasks" | "expenses" | "income" | "budgets" | "bibleReadings" | "study" | "goals" | "checkins" | "meals" | "medications" | "prayers" | "journal" | "habits" | "documents" | "watchlist" | "memory";
 type FieldDef = { k: string; label: string; type?: string; options?: string[]; required?: boolean };
 
 const AREAS = ["Personal", "Study", "Career", "Health", "Finance", "Spiritual", "Relationships", "Digital"];
@@ -66,6 +68,7 @@ export default function App() {
   const [form, setForm] = useState<any>({});
   const [day, setDay] = useState(today);
   const [wake, setWake] = useState(0);
+  const [memo, setMemo] = useState("");
 
   useEffect(() => save(d), [d]);
   useEffect(() => {
@@ -111,7 +114,8 @@ export default function App() {
       record.id = uid();
       if (modal === "task" || modal === "study") record.done = false;
       if (modal === "goal") record.progress = 0;
-      if (modal === "med") record.takenAt = null;
+      if (modal === "med") { record.takenAt = null; record.takenLog = []; record.createdOn = today(); }
+      if (modal === "habit") { record.history = []; record.createdOn = today(); }
       if (modal === "journal") record.category = "personal";
       if (modal === "skincare" || modal === "relationship") record.category = modal;
       setData(a => ({ ...a, [list]: [record, ...(a[list] as any[])] }));
@@ -127,21 +131,47 @@ export default function App() {
     setToast(runs.length === 1 ? `Review done: ${runs[0].summary}.` : `${runs.length} agent reviews completed.`);
   };
 
-  const send = async () => {
-    if (!q.trim() || busy) return;
-    const msg = q.trim();
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg }] }));
-    setQ("");
+  const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean } = {}) => {
+    const msg = (preset ?? q).trim();
+    if (!msg || busy) return;
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg }].slice(-200) }));
+    if (!preset) setQ("");
+    setPage("brain");
     setBusy(true);
     let reply = "";
+    let suggestions: Action[] = [];
     try {
-      reply = d.settings.online ? await askOnline(msg, d, authToken) : brainReply(msg, d);
+      if (d.settings.online) {
+        const answer = await askOnline(d, authToken, msg, options);
+        reply = answer.text;
+        suggestions = answer.actions;
+      } else reply = brainReply(msg, d);
     } catch (e) {
       reply = `Online AI unavailable (${e instanceof Error ? e.message : e}). Offline answer:\n\n${brainReply(msg, d)}`;
     }
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply }] }));
+    const agentName = AGENTS.find(a => a.id === options.agent)?.name;
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions }].slice(-200) }));
     setBusy(false);
   };
+
+  // Nothing the AI suggests is saved until it is approved here.
+  const decide = (chatId: string, action: Action, approve: boolean) => setData(a => {
+    const chat = a.chats.find(c => c.id === chatId);
+    if (chat?.actions?.find((x: Action) => x.id === action.id)?.status !== undefined) return a;
+    const chats = a.chats.map(c => c.id === chatId ? { ...c, actions: c.actions.map((x: Action) => x.id === action.id ? { ...x, status: approve ? "added" : "skipped" } : x) } : c);
+    if (!approve) return { ...a, chats };
+    if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text }, ...a.memory] };
+    const { title, due, time, priority, repeat } = action;
+    return { ...a, chats, tasks: [{ id: uid(), title, due, time, priority, repeat, area: "Personal", done: false, remind: true }, ...a.tasks] };
+  });
+
+  const profileField = (k: keyof Profile, label: string, type = "text", options?: string[]) => (
+    <label>{label}
+      {options
+        ? <select value={d.settings.profile[k]} onChange={e => settings({ profile: { ...d.settings.profile, [k]: e.target.value } })}>{options.map(o => <option key={o} value={o}>{o}</option>)}</select>
+        : <input type={type} value={d.settings.profile[k]} onChange={e => settings({ profile: { ...d.settings.profile, [k]: e.target.value.slice(0, 500) } })} />}
+    </label>
+  );
 
   const actions = (kind: Kind, row: any) => (
     <>
@@ -190,7 +220,9 @@ export default function App() {
   const doneOn = (t: Task) => t.completedOn || t.due;
   const sorted = [...d.tasks].sort((a, b) => Number(a.done) - Number(b.done) || (a.due + a.time).localeCompare(b.due + b.time));
   const month = thisMonth();
-  const habitBox = (h: any) => <input type="checkbox" checked={h.doneOn === today()} onChange={e => update("habits", h.id, { doneOn: e.target.checked ? today() : null })} />;
+  const habitBox = (h: any) => <input type="checkbox" checked={h.doneOn === today()} onChange={e => update("habits", h.id, { doneOn: e.target.checked ? today() : null, history: mark(h.history, today(), e.target.checked), createdOn: h.createdOn || today() })} />;
+  const patterns = buildPatterns(d);
+  const sharing = GROUPS.filter(g => sharedGroups(d).includes(g[0])).map(g => g[1]);
 
   const formModal = modal !== "" && (
     <div className="shade">
@@ -249,14 +281,34 @@ export default function App() {
           {page === "brain" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
             <div className="brain card">
-              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{d.settings.online ? "Online AI selected" : "Offline rules"}</span></div>
+              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{d.settings.online ? "Online AI" : "Offline rules"}</span></div>
+              {d.settings.online && <p className="muted">Shared with AI: {sharing.length ? sharing.join(", ") : "no saved data (choose in Settings)"}</p>}
+              <div className="actions">
+                <button className="secondary" disabled={busy} onClick={() => send("Analyse my patterns and suggest a plan that fits my style.", { deep: true })}>Analyse my patterns</button>
+                <button className="secondary" disabled={busy} onClick={() => send("Plan my day around my style and priorities.")}>Plan my day</button>
+                {d.chats.length > 0 && <button className="secondary" onClick={() => { if (confirm("Clear the conversation?")) patch({ chats: [] }); }}>Clear chat</button>}
+              </div>
               <div className="messages">
                 {d.chats.length === 0 && <div className="welcome"><BrainCircuit size={42} /><h2>What would you like to organise?</h2><p>Ask about your day, health habits, finances, study plan or personal goals.</p>{["Plan my day", "Give me a progress report", "Help balance study and sleep"].map(s => <button key={s} className="secondary" onClick={() => setQ(s)}>{s}</button>)}</div>}
-                {d.chats.map(m => <div key={m.id} className={"bubble " + m.role}><small>{m.role === "user" ? "YOU" : "CENTRAL BRAIN"}</small><p>{m.content}</p></div>)}
+                {d.chats.map(m => (
+                  <div key={m.id} className={"bubble " + m.role}>
+                    <small>{m.role === "user" ? "YOU" : (m.agent || "Central Brain").toUpperCase()}</small>
+                    <p>{m.content}</p>
+                    {(m.actions || []).map((a: Action) => (
+                      <div className="suggestion" key={a.id}>
+                        <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : `Remember: ${a.text}`}</span>
+                        {a.status ? <em>{a.status === "added" ? "Added" : "Skipped"}</em> : <>
+                          <button className="primary" onClick={() => decide(m.id, a, true)}>Add</button>
+                          <button className="secondary" onClick={() => decide(m.id, a, false)}>Skip</button>
+                        </>}
+                      </div>
+                    ))}
+                  </div>
+                ))}
                 {busy && <p>Thinking…</p>}
               </div>
               <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button className="primary"><Send size={16} /></button></form>
-              <small className="muted">Offline uses fixed rules. Online AI needs your own configured server.</small>
+              <small className="muted">AI can be wrong. Check important advice. Nothing is saved without your approval.</small>
             </div>
             <div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={() => run()}>Run all agents</button></div>
             <Findings findings={d.findings.slice(0, 10)} />
@@ -265,7 +317,7 @@ export default function App() {
           {page === "agents" && <>
             {head("AI Agents", "All 16 specialised agents, individual activity and findings.")}
             <div className="between"><div className="filters">{["All", "Productivity", "Health", "Wellness", "Finance", "Learning", "Personal", "Research", "System"].map(x => <button key={x} className={filter === x ? "chosen" : ""} onClick={() => setFilter(x)}>{x}</button>)}</div><button className="primary" onClick={() => run()}><Play size={14} /> Run all</button></div>
-            <div className="grid">{AGENTS.filter(a => filter === "All" || a.area === filter).map(a => <div className="card" key={a.id}><div className="between"><span className="agent-icon"><Bot /></span><small>{d.runs.filter(r => r.agentId === a.id).length} runs</small></div><small>{a.area}</small><h3>{a.name}</h3><p>{a.description}</p><button className="secondary" onClick={() => run([a.id])}>Run agent</button></div>)}</div>
+            <div className="grid">{AGENTS.filter(a => filter === "All" || a.area === filter).map(a => <div className="card" key={a.id}><div className="between"><span className="agent-icon"><Bot /></span><small>{d.runs.filter(r => r.agentId === a.id).length} runs</small></div><small>{a.area}</small><h3>{a.name}</h3><p>{a.description}</p><div className="actions"><button className="secondary" onClick={() => run([a.id])}>Run agent</button>{d.settings.online && <button className="primary" disabled={busy} onClick={() => send(`As my ${a.name} agent, review my records and give your top advice.`, { agent: a.id })}>Ask AI</button>}</div></div>)}</div>
             <h2>Agent activity</h2>
             <div className="card">{d.runs.slice(0, 30).map(r => <div className="row" key={r.id}><Bot /><div className="grow"><b>{AGENTS.find(a => a.id === r.agentId)?.name}</b><small>{r.summary} · {new Date(r.createdAt).toLocaleString()}</small></div><span className="ok">Completed</span></div>)}</div>
             <h2>Findings</h2>
@@ -287,7 +339,7 @@ export default function App() {
             <div className="actions">{addButton("Health check-in", "checkin")}{addButton("Log meal", "meal")}{addButton("Medication", "med")}{addButton("Skincare note", "skincare")}</div>
             <div className="grid">
               {card("Health check-ins", <HeartPulse />, d.checkins, "checkin", x => `${x.date}: mood ${x.mood || "–"}/5 · energy ${x.energy || "–"}/5 · sleep ${x.sleepHours || "–"}h`)}
-              {card("Medication reminders", <Pill />, d.medications, "med", x => `${x.name} · ${x.time} · ${x.instruction || ""}`, x => <button className="secondary" onClick={() => update("medications", x.id, { takenAt: isToday(x.takenAt) ? null : new Date().toISOString() })}>{isToday(x.takenAt) ? "Taken today" : "Mark taken"}</button>)}
+              {card("Medication reminders", <Pill />, d.medications, "med", x => `${x.name} · ${x.time} · ${x.instruction || ""}`, x => <button className="secondary" onClick={() => update("medications", x.id, { takenAt: isToday(x.takenAt) ? null : new Date().toISOString(), takenLog: mark(x.takenLog, today(), !isToday(x.takenAt)), createdOn: x.createdOn || today() })}>{isToday(x.takenAt) ? "Taken today" : "Mark taken"}</button>)}
               {card("Meals & nutrition", <Apple />, d.meals, "meal", x => `${x.name} · ${x.calories || "–"} kcal · ${x.date}`)}
               <div className="card"><h3><Moon />Sleep</h3><p className="muted">{d.checkins.find(x => x.sleepHours) ? `Latest: ${d.checkins.find(x => x.sleepHours).sleepHours} hours` : "No sleep records yet"}</p></div>
               {card("Skincare routine", <Activity />, d.journal.filter(x => x.category === "skincare"), "skincare", x => `${x.title} · ${x.note || ""}`)}
@@ -357,6 +409,8 @@ export default function App() {
               <Report title="Weekly report" rows={[`Tasks completed: ${done.filter(x => doneOn(x) >= weekStart()).length}`, `Study items completed: ${d.study.filter(x => x.done && (x.completedOn || x.due) >= weekStart()).length}`, `Health check-ins: ${d.checkins.filter(x => x.date >= weekStart() && x.date <= today()).length}`, `Spent: ₹${total(d.expenses.filter(x => x.date >= weekStart() && x.date <= today()))}`]} />
               <Report title="Monthly report" rows={[`Income: ₹${total(d.income.filter(x => x.date?.startsWith(month)))}`, `Expenses: ₹${total(d.expenses.filter(x => x.date?.startsWith(month)))}`, `Tasks completed: ${done.filter(x => doneOn(x)?.startsWith(month)).length}`, `Goals: ${d.goals.length}`]} />
             </div>
+            <h2>Your patterns</h2>
+            <div className="card">{patterns.length ? patterns.map(p => <div className="list-row" key={p.title + p.detail}><span className="grow"><b>{p.title}:</b> {p.detail}</span></div>) : <p className="muted">Not enough history yet. Patterns appear after a week or two of logging.</p>}</div>
             <h2>Agent insights</h2>
             <Findings findings={d.findings} />
           </>}
@@ -364,7 +418,7 @@ export default function App() {
           {page === "settings" && <>
             {head("Settings & Privacy", "AI modes, permissions, backups and security.")}
             <div className="card settings">
-              <Setting title="Online AI mode" detail="Sends what you type to your own AI server. Sign in first." value={d.settings.online} change={v => { if (v && !authToken) { setToast("Sign in first to enable online AI."); return; } settings({ online: v }); }} />
+              <Setting title="Online AI mode" detail="Sends your message, recent chat, My Style and saved memories to your AI provider, plus only the data you switch on below. Journal, prayer and relationship notes are never attached." value={d.settings.online} change={v => { if (v && !authToken) { setToast("Sign in first to enable online AI."); return; } settings({ online: v }); }} />
               <div className="auth-panel">
                 <b>Account for Online AI</b>
                 <small>{authClient ? (authToken ? "Signed in" : "Sign in to enable online AI.") : "Sign-in is off: this build has no Supabase settings."}</small>
@@ -377,7 +431,7 @@ export default function App() {
                 </div>
                 {authStatus && <small>{authStatus}</small>}
               </div>
-              <Setting title="Share saved data with online AI" detail="Off: only your typed message is sent. On: also tasks, study, check-ins, medicines and monthly spend. Never journal or prayer notes." value={d.settings.shareSensitive} change={v => settings({ shareSensitive: v })} />
+              {GROUPS.map(([g, title, detail]) => <Setting key={g} title={`Share with AI: ${title}`} detail={detail} value={d.settings.share[g]} change={v => settings({ share: { ...d.settings.share, [g]: v } })} />)}
               <Setting title="Notifications" detail="Task and medication reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
               <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => settings({ name: e.target.value })} /></div>
               <div className="row"><b>Appearance</b><select value={d.settings.theme} onChange={e => settings({ theme: e.target.value })}><option value="dark">Dark</option><option value="light">Light</option></select></div>
@@ -387,6 +441,28 @@ export default function App() {
                 <label className="secondary">Import JSON <input type="file" accept=".json,application/json" hidden onChange={async e => { const file = e.target.files?.[0]; e.target.value = ""; if (!file || !confirm("Replace all current data with this backup?")) return; try { setData(await restore(file)); setToast("Backup restored."); } catch (x) { setToast(String(x)); } }} /></label>
               </div>
               <div className="row"><b>Clear local data</b><button className="danger" onClick={() => { if (confirm("Delete all LIFE OS data? Export a backup first.")) { clearData(); setData(initial); } }}><Trash2 size={14} /> Clear data</button></div>
+            </div>
+            <h2>My Style</h2>
+            <div className="card settings">
+              <div className="fields">
+                {profileField("about", "About me and my goals")}
+                {profileField("tone", "Tone", "text", ["Encouraging", "Gentle", "Direct"])}
+                {profileField("length", "Answer length", "text", ["Short", "Medium", "Detailed"])}
+                {profileField("language", "Language")}
+                {profileField("wake", "I wake at", "time")}
+                {profileField("sleep", "I sleep at", "time")}
+                {profileField("focus", "My best focus time")}
+                {profileField("instructions", "How I like to work")}
+              </div>
+            </div>
+            <h2>What the AI remembers</h2>
+            <div className="card settings">
+              <form className="actions" onSubmit={e => { e.preventDefault(); if (memo.trim()) { patch({ memory: [{ id: uid(), text: memo.trim().slice(0, 200) }, ...d.memory] }); setMemo(""); } }}>
+                <input placeholder="e.g. No study after 10 pm" value={memo} onChange={e => setMemo(e.target.value)} />
+                <button className="secondary">Remember</button>
+              </form>
+              {d.memory.map(m => <div className="list-row" key={m.id}><span className="grow">{m.text}</span><button className="icon-btn" title="Forget" onClick={() => remove("memory", m.id)}><Trash2 size={13} /></button></div>)}
+              {!d.memory.length && <p className="muted">Nothing yet.</p>}
             </div>
             <p className="muted">Local storage and JSON backups are not encrypted. Keep backup files private.</p>
           </>}
