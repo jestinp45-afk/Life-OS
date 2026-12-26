@@ -97,7 +97,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
       agent: options.agent,
       deep: !!options.deep,
       now: `${now.toDateString()} ${now.toTimeString().slice(0, 5)} (${today()})`,
-      style: { name: data.settings.name, ...data.settings.profile },
+      style: { name: data.settings.name, ...data.settings.profile, goals: undefined, routine: undefined, forget: undefined, interests: undefined, food: undefined, skin: undefined },
       memory: data.memory.slice(0, 30).map(m => cut(m.text)),
       history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.every((g: Group) => sharedGroups(data, options.agent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
       context: buildContext(data, sharedGroups(data, options.agent)),

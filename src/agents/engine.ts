@@ -2,12 +2,12 @@
 import { AGENTS } from "../data";
 import { addDays, isToday, thisMonth, toDateTime, today } from "../dates";
 import { buildPatterns } from "../patterns";
+import { total as sum } from "../util";
 import type { AgentId, Data, Finding, Priority, Run } from "../types";
 
 type Note = [key: string, priority: Priority, title: string, detail: string];
 type Result = { hasData: boolean; notes: Note[] };
 
-const sum = (rows: any[]) => rows.reduce((s, x) => s + Number(x.amount || 0), 0);
 const names = (rows: any[], key = "title") => rows.slice(0, 3).map(x => x[key]).join(", ") + (rows.length > 3 ? ` and ${rows.length - 3} more` : "");
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const latestCheckins = (d: Data) => [...d.checkins].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 7);
@@ -156,6 +156,19 @@ export function brainReply(message: string, data: Data): string {
   const pick = (ids: AgentId[]) => runAll(data, ids).flatMap(r => r.findings).sort(byPriority);
   const list = (items: Finding[]) => items.slice(0, 5).map(f => `• ${f.title}: ${f.detail}`).join("\n");
 
+  if (/\b(my update|update me|briefing)\b/.test(m)) {
+    const tasks = data.tasks.filter(t => !t.done && t.due <= today()).sort((a, b) => RANK[a.priority] - RANK[b.priority]);
+    const month = (rows: any[]) => sum(rows.filter(x => x.date?.startsWith(thisMonth())));
+    const memos = data.log.filter(l => l.kind === "memo").slice(0, 5).map(l => l.text);
+    return [
+      `Tasks due: ${tasks.slice(0, 5).map(t => t.title).join(", ") || "none"}`,
+      list(pick(AGENTS.map(a => a.id))),
+      `Money this month: ₹${month(data.income) - month(data.expenses)} left`,
+      `Don't forget: ${memos.join("; ") || "nothing saved"}`,
+      `Water today: ${data.log.filter(l => l.kind === "water" && l.date === today()).length}. Unposted drafts: ${data.log.filter(l => l.kind === "post" && !l.posted).length}.`,
+      data.settings.sky ? `Last weather check: ${data.settings.sky}` : "Weather: not checked yet.",
+    ].filter(Boolean).join("\n");
+  }
   if (/pattern|analy/.test(m)) {
     const patterns = buildPatterns(data);
     return patterns.length ? "Patterns in your records:\n" + patterns.map(p => `• ${p.title}: ${p.detail}`).join("\n") : "Not enough history yet. Keep logging for a week or two, then ask again.";
