@@ -27,6 +27,13 @@ jobs:
           grep -q 'android:allowBackup="false"' $M
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '21'}
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEY"
+          mkdir -p ~/.android
+          echo "$KEY" | base64 -d > ~/.android/debug.keystore
       - working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
