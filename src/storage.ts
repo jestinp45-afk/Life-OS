@@ -22,8 +22,22 @@ export function normalize(raw: any): Data {
   }
   const pick = (value: any, options: string[], fallback: string) =>
     options.find(o => o.toLowerCase() === String(value || "").trim().toLowerCase()) || fallback;
+  // Damaged or hand-edited values must not crash the screens that read them.
+  for (const [k, v] of Object.entries(initial)) {
+    if (!Array.isArray(v)) continue;
+    d[k] = d[k].map((row: any) => {
+      const r = { ...row };
+      for (const f of ["date", "due", "target", "time", "createdAt"]) if (f in r && typeof r[f] !== "string") r[f] = "";
+      for (const f of ["history", "takenLog", "review", "actions"]) if (f in r && !Array.isArray(r[f])) r[f] = [];
+      return r;
+    });
+  }
   d.tasks = d.tasks.map((t: any) => ({
     ...t,
+    title: String(t.title ?? "Untitled task"),
+    area: String(t.area || "Personal"),
+    due: /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : today(),
+    time: /^([01]\d|2[0-3]):[0-5]\d/.test(t.time) ? t.time : "09:00",
     repeat: pick(t.repeat, ["None", "Daily", "Weekly"], "None"),
     priority: pick(t.priority, ["urgent", "high", "normal", "low"], "normal"),
   }));
@@ -34,6 +48,34 @@ let cache: Data = initial;
 let key: CryptoKey | null = null;
 let salt = "";
 let queue: Promise<void> = Promise.resolve();
+
+// Small extra items (sign-in session, unfinished form), encrypted with the same key as the data.
+const EXTRA = "life-os-extra:";
+let extras: Promise<unknown> = Promise.resolve();
+const inOrder = <T,>(job: () => Promise<T>): Promise<T> => {
+  const next = extras.then(job);
+  extras = next.catch(() => {});
+  return next;
+};
+export const secureStore = {
+  getItem: (name: string) => inOrder(async () => {
+    const stored = localStorage.getItem(EXTRA + name);
+    if (!stored || !key) return null;
+    try { return await openBox(JSON.parse(stored) as Box, key); } catch { return null; }
+  }),
+  setItem: (name: string, value: string) => inOrder(async () => {
+    const k = key;
+    if (!k) return;
+    const box = await seal(value, k, salt);
+    if (key === k) localStorage.setItem(EXTRA + name, JSON.stringify(box));
+  }),
+  removeItem: (name: string) => inOrder(async () => localStorage.removeItem(EXTRA + name)),
+};
+
+// Call before opening a file picker or share sheet, so a slow choice does not lock the app.
+let expectedAt = 0;
+export const expectAway = () => { expectedAt = Date.now(); };
+export const awayWasExpected = (hiddenAt: number) => hiddenAt - expectedAt < 5000;
 
 export const hasVault = () => !!localStorage.getItem(VAULT);
 
@@ -88,6 +130,7 @@ export async function backup(d: Data) {
   if (!key) throw Error("Unlock the app first");
   const json = JSON.stringify(await seal(JSON.stringify(d), key, salt));
   if (Capacitor.isNativePlatform()) {
+    expectAway();
     // Android's WebView ignores download links, so write a file and open the share sheet.
     const { uri } = await Filesystem.writeFile({ path: name, data: json, directory: Directory.Cache, encoding: Encoding.UTF8 });
     await Share.share({ title: name, files: [uri] });

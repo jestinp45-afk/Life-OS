@@ -16,6 +16,6 @@ export function toggleTask(tasks: Task[], id: string, done: boolean, newId: stri
   const updated = tasks.map(t => (t.id === id ? finished : t));
   if (!step || nextExists) return updated;
   let due = addDays(task.due || today(), step);
-  while (due <= today()) due = addDays(due, step);
+  while (due < today()) due = addDays(due, step);
   return [{ ...task, id: newId, due, done: false, completedOn: undefined, nextId: undefined }, ...updated];
 }

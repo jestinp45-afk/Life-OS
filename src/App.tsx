@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Play, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity } from "lucide-react";
 import { AGENTS, NAV, initial } from "./data";
-import { load, save, backup, restore, clearData } from "./storage";
+import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
 import { askOnline, sharedGroups, GROUPS } from "./agents/online";
 import { buildPatterns } from "./patterns";
@@ -50,6 +50,21 @@ export default function App() {
   const [memo, setMemo] = useState("");
 
   useEffect(() => save(d), [d]);
+  // An unfinished form survives the auto-lock.
+  const [draftRead, setDraftRead] = useState(false);
+  useEffect(() => {
+    secureStore.getItem("draft").then(saved => {
+      if (saved) {
+        const draft = JSON.parse(saved);
+        if (draft.modal in FORMS) { setForm(draft.form); setModal(draft.modal); }
+      }
+    }).catch(() => {}).finally(() => setDraftRead(true));
+  }, []);
+  useEffect(() => {
+    if (!draftRead) return;
+    const job = modal ? secureStore.setItem("draft", JSON.stringify({ modal, form })) : secureStore.removeItem("draft");
+    job.catch(() => {});
+  }, [draftRead, modal, form]);
   useEffect(() => {
     if (!authClient) return;
     authClient.auth.getSession().then(({ data }) => setAuthToken(data.session?.access_token || ""));
@@ -236,7 +251,7 @@ export default function App() {
           ))}
           {modal === "document" && (
             <label>Attach TXT / Markdown / CSV
-              <input type="file" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" onChange={async e => {
+              <input type="file" onClick={expectAway} accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" onChange={async e => {
                 const file = e.target.files?.[0];
                 if (!file) return;
                 const content = await file.text();
@@ -420,7 +435,7 @@ export default function App() {
               <div className="row">
                 <b>Backup & restore</b>
                 <button className="secondary" onClick={async () => { try { await backup(d); settings({ lastBackup: today() }); } catch (e) { setToast("Export not completed: " + (e instanceof Error ? e.message : e)); } }}><Download size={14} /> Export JSON</button>
-                <label className="secondary">Import JSON <input type="file" accept=".json,application/json" hidden onChange={async e => { const file = e.target.files?.[0]; e.target.value = ""; if (!file || !confirm("Replace all current data with this backup?")) return; try { setData(await restore(file)); setToast("Backup restored."); } catch (x) { setToast(String(x)); } }} /></label>
+                <label className="secondary">Import JSON <input type="file" onClick={expectAway} accept=".json,application/json" hidden onChange={async e => { const file = e.target.files?.[0]; e.target.value = ""; if (!file || !confirm("Replace all current data with this backup?")) return; try { setData(await restore(file)); setToast("Backup restored."); } catch (x) { setToast(String(x)); } }} /></label>
               </div>
               <div className="row"><b>Clear local data</b><button className="danger" onClick={() => { if (confirm("Delete all LIFE OS data? Export a backup first.")) { clearData(); setData(initial); } }}><Trash2 size={14} /> Clear data</button></div>
             </div>

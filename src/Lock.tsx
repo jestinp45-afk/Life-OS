@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import App from "./App";
-import { clearData, hasVault, unlock } from "./storage";
+import { initAuth } from "./auth";
+import { awayWasExpected, clearData, hasVault, unlock } from "./storage";
 
 const LOCK_AFTER_MS = 60000;
+const PICKER_LOCK_AFTER_MS = 300000;
 
 export default function Lock() {
   const [open, setOpen] = useState(false);
@@ -18,7 +20,7 @@ export default function Lock() {
     // Reloading drops the key and the decrypted data from memory.
     const onVisibility = () => {
       if (document.visibilityState === "hidden") hidden = Date.now();
-      else if (hidden && Date.now() - hidden > LOCK_AFTER_MS) window.location.reload();
+      else if (hidden && Date.now() - hidden > (awayWasExpected(hidden) ? PICKER_LOCK_AFTER_MS : LOCK_AFTER_MS)) window.location.reload();
     };
     const onSave = (e: Event) => setSaveFailed(!(e as CustomEvent<boolean>).detail);
     document.addEventListener("visibilitychange", onVisibility);
@@ -36,7 +38,7 @@ export default function Lock() {
     if (creating && pass.length < 12) return setError("Use at least 12 characters.");
     if (creating && pass !== again) return setError("The passphrases do not match.");
     setBusy(true); setError("");
-    try { await unlock(pass); setPass(""); setAgain(""); setOpen(true); }
+    try { await unlock(pass); initAuth(); setPass(""); setAgain(""); setOpen(true); }
     catch { setError(creating ? "Could not create the vault. Your old data was not changed." : "Wrong passphrase, or the data is damaged."); }
     setBusy(false);
   };
