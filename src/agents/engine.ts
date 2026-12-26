@@ -1,6 +1,7 @@
 // Offline "agents": fixed rules over the data you enter. No AI model and no network.
 import { AGENTS } from "../data";
 import { addDays, isToday, thisMonth, toDateTime, today } from "../dates";
+import { buildPatterns } from "../patterns";
 import type { AgentId, Data, Finding, Priority, Run } from "../types";
 
 type Note = [key: string, priority: Priority, title: string, detail: string];
@@ -131,7 +132,8 @@ const RULES: Record<AgentId, (d: Data) => Result> = {
   privacy: d => {
     const notes: Note[] = [];
     if (!d.settings.lastBackup || d.settings.lastBackup < addDays(today(), -14)) notes.push(["backup", "normal", "Back up your data", "No export in the last 14 days. Use Settings → Export JSON."]);
-    if (d.settings.online && d.settings.shareSensitive) notes.push(["sharing", "normal", "Saved data is shared with online AI", "Turn off sensitive context sharing if you do not need it."]);
+    const shared = Object.entries(d.settings.share).filter(([, on]) => on).map(([g]) => g);
+    if (d.settings.online && shared.length) notes.push(["sharing", "low", "Saved data is shared with online AI", `Shared: ${shared.join(", ")}. Turn off anything you do not need.`]);
     return { hasData: true, notes };
   },
 };
@@ -154,6 +156,10 @@ export function brainReply(message: string, data: Data): string {
   const pick = (ids: AgentId[]) => runAll(data, ids).flatMap(r => r.findings).sort(byPriority);
   const list = (items: Finding[]) => items.slice(0, 5).map(f => `• ${f.title}: ${f.detail}`).join("\n");
 
+  if (/pattern|analy/.test(m)) {
+    const patterns = buildPatterns(data);
+    return patterns.length ? "Patterns in your records:\n" + patterns.map(p => `• ${p.title}: ${p.detail}`).join("\n") : "Not enough history yet. Keep logging for a week or two, then ask again.";
+  }
   if (/report|progress|summary/.test(m)) {
     const done = data.tasks.filter(t => t.done && (t.completedOn || t.due) === today()).length;
     const open = data.tasks.filter(t => !t.done && t.due <= today()).length;
