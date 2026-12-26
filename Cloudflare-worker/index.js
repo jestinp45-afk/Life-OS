@@ -64,6 +64,7 @@ async function verifyJwt(token, env) {
   try {
     const header = json(parts[0]);
     const claims = json(parts[1]);
+    if (claims.aud !== "authenticated" || claims.iss !== `${String(env.SUPABASE_URL || "").replace(/\/+$/, "")}/auth/v1`) return null;
     if (!claims.sub || !claims.exp || claims.exp <= Math.floor(Date.now() / 1000)) return null;
     const data = enc.encode(`${parts[0]}.${parts[1]}`);
     const signature = decode(parts[2]);
