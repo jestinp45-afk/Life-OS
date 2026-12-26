@@ -1,4 +1,5 @@
 import type {Data,AgentId} from "./types";
+import {today} from "./dates";
 export const AGENTS:{id:AgentId;name:string;area:string;description:string}[]=[
 {id:"routine",name:"Routine & Planner",area:"Productivity",description:"Daily timetable, routines, task priorities, reminders and schedule adjustments."},
 {id:"health",name:"Health & Fitness",area:"Health",description:"Health habits, activity logs, check-ins and general wellness observations."},
@@ -16,6 +17,6 @@ export const AGENTS:{id:AgentId;name:string;area:string;description:string}[]=[
 {id:"digital",name:"Digital Wellbeing & Social",area:"Personal",description:"Screen habits, focus sessions, social media use and digital balance."},
 {id:"documents",name:"Document Intelligence",area:"Research",description:"Document notes, summaries, deadlines and action-item organisation."},
 {id:"privacy",name:"Privacy & Security Guardian",area:"System",description:"Permissions, data-sharing choices, backup awareness and privacy reviews."}];
-const day=new Date().toISOString().slice(0,10);
+const day=today();
 export const initial:Data={tasks:[{id:"1",title:"Review today's priorities",area:"Personal",due:day,time:"08:00",priority:"high",done:false,repeat:"Daily"},{id:"2",title:"Focused learning session",area:"Study",due:day,time:"10:00",priority:"high",done:false,repeat:"None"}],checkins:[],expenses:[],income:[],budgets:[],bibleReadings:[],study:[],goals:[],prayers:[],journal:[],medications:[],meals:[],habits:[],documents:[],watchlist:[],chats:[],findings:[],runs:[],settings:{online:false,shareSensitive:false,notifications:true,theme:"dark",name:""}};
 export const NAV=[["home","Overview"],["brain","AI Central Brain"],["agents","AI Agents"],["day","My Day"],["health","Health"],["finance","Finance"],["study","Study & Career"],["spiritual","Spiritual Growth"],["personal","Personal Life"],["research","Research & Documents"],["reports","Reports"],["settings","Settings & Privacy"]];

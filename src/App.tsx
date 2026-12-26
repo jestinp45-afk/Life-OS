@@ -1,28 +1,409 @@
-import{useEffect,useMemo,useState}from"react";import{BrainCircuit,Bot,CalendarDays,HeartPulse,Wallet,GraduationCap,BookOpen,Users,Files,ChartNoAxesCombined,Settings,Plus,Play,Send,Download,Upload,Check,ShieldCheck,Trash2,Clock,Target,Apple,Pill,Moon,Smile,BriefcaseBusiness,Smartphone,FileText,X,Bell,Activity}from"lucide-react";import{LocalNotifications}from"@capacitor/local-notifications";import{Capacitor}from"@capacitor/core";import{AGENTS,NAV,initial}from"./data";import{load,save,backup,restore}from"./storage";import{runAll,brainReply}from"./agents/engine";import{askOnline}from"./agents/online";import{authClient}from"./auth";import type{Data,AgentId,Task}from"./types";
-const icons:any={home:CalendarDays,brain:BrainCircuit,agents:Bot,day:CalendarDays,health:HeartPulse,finance:Wallet,study:GraduationCap,spiritual:BookOpen,personal:Users,research:Files,reports:ChartNoAxesCombined,settings:Settings};const uid=()=>crypto.randomUUID?.()||String(Date.now());const today=()=>new Date().toISOString().slice(0,10);const weekStart=()=>{const n=new Date();const day=(n.getDay()+6)%7;n.setDate(n.getDate()-day);return n.toISOString().slice(0,10)};
-export default function App(){const[d,S]=useState<Data>(load),[page,P]=useState("home"),[q,Q]=useState(""),[busy,B]=useState(false),[authToken,AT]=useState(""),[authEmail,AE]=useState(""),[authPassword,AP]=useState(""),[authStatus,AS]=useState(""),[toast,T]=useState(""),[filter,F]=useState("All"),[modal,M]=useState(""),[form,V]=useState<any>({due:today(),date:today(),time:"09:00",priority:"normal",area:"Personal",type:"Assignment"});useEffect(()=>save(d),[d]);useEffect(()=>{if(!authClient)return;authClient.auth.getSession().then(({data})=>AT(data.session?.access_token||""));const{data:{subscription}}=authClient.auth.onAuthStateChange((_event,session)=>AT(session?.access_token||""));return()=>subscription.unsubscribe();},[]);useEffect(()=>{if(toast){const x=setTimeout(()=>T(""),3000);return()=>clearTimeout(x)}},[toast]);const patch=(x:Partial<Data>)=>S(a=>({...a,...x}));const pending=d.tasks.filter(t=>!t.done),done=d.tasks.filter(t=>t.done);const run=(ids?:AgentId[])=>{const r=runAll(d,ids);const rank:any={urgent:0,high:1,normal:2,low:3};const findings=[...r.flatMap(x=>x.findings),...d.findings].sort((a,b)=>(rank[a.priority]??9)-(rank[b.priority]??9)||b.createdAt.localeCompare(a.createdAt));patch({runs:[...r,...d.runs].slice(0,100),findings:findings.slice(0,200)});T(`${r.length} agent reviews completed and prioritised.`)};const send=async()=>{if(!q.trim()||busy)return;const msg=q.trim();patch({chats:[...d.chats,{id:uid(),role:"user",content:msg}]});Q("");B(true);let reply="";try{if(d.settings.online){if(/health|medical|medication|finance|private|personal/i.test(msg)&&!d.settings.shareSensitive)throw Error("Sensitive context sharing is disabled.");reply=await askOnline(msg,d,authToken)}else reply=brainReply(msg,d)}catch(e){reply=`Online AI unavailable: ${String(e)}. Switch to offline mode or configure the secure gateway.`}S(a=>({...a,chats:[...a.chats,{id:uid(),role:"assistant",content:reply}]}));B(false)};const saveForm=()=>{const id=uid();let x:any={...form,id};if(modal==="task")patch({tasks:[{...x,done:false,repeat:form.repeat||"None"},...d.tasks]});if(modal==="expense")patch({expenses:[x,...d.expenses]});if(modal==="income")patch({income:[x,...d.income]});if(modal==="budget")patch({budgets:[x,...d.budgets]});if(modal==="bible")patch({bibleReadings:[x,...d.bibleReadings]});if(modal==="study")patch({study:[{...x,done:false},...d.study]});if(modal==="goal")patch({goals:[{...x,progress:0},...d.goals]});if(modal==="checkin")patch({checkins:[x,...d.checkins]});if(modal==="meal")patch({meals:[x,...d.meals]});if(modal==="med"){patch({medications:[{...x,takenAt:null},...d.medications]});scheduleSimpleReminder(x.name||"Medication",x.instruction||"Follow your prescribed instructions.",x.time);}if(modal==="prayer")patch({prayers:[x,...d.prayers]});if(modal==="journal"||modal==="skincare"||modal==="relationship")patch({journal:[{...x,category:modal==="skincare"?"skincare":modal==="relationship"?"relationship":"personal"},...d.journal]});if(modal==="habit")patch({habits:[{...x,done:false},...d.habits]});if(modal==="document")patch({documents:[x,...d.documents]});if(modal==="watch")patch({watchlist:[x,...d.watchlist]});M("");V({due:today(),date:today(),time:"09:00",priority:"normal",area:"Personal",type:"Assignment"});};
-const field=(k:string,label:string,type="text")=><label>{label}<input type={type} value={form[k]??""} onChange={e=>V({...form,[k]:type==="number"?Number(e.target.value):e.target.value})}/></label>;
-const add=(kind:string)=>{M(kind);};const scheduleReminder=async(t:Task)=>{try{if(!d.settings.notifications){T("Notifications are disabled in Settings.");return;}if(!Capacitor.isNativePlatform()){T("Install the Android app to schedule native reminders.");return;}let perm=await LocalNotifications.checkPermissions();if(perm.display!=="granted")perm=await LocalNotifications.requestPermissions();if(perm.display!=="granted"){T("Notification permission was not granted.");return;}const [yy,mm,dd]=t.due.split("-").map(Number);const [hh,mi]=t.time.split(":").map(Number);const at=new Date(yy,mm-1,dd,hh,mi);if(at.getTime()<=Date.now()){T("Choose a future date and time for this reminder.");return;}await LocalNotifications.schedule({notifications:[{id:Math.floor(Date.now()%2147483000),title:"LIFE OS reminder",body:t.title,schedule:{at,...(t.repeat==="Daily"?{every:"day" as const}:t.repeat==="Weekly"?{every:"week" as const}:{})},extra:{taskId:t.id}}]});T("Reminder scheduled.");}catch(e){T(String(e));}};
-const scheduleSimpleReminder=async(title:string,body:string,time:string)=>{try{if(!d.settings.notifications){T("Notifications are disabled in Settings.");return;}if(!Capacitor.isNativePlatform()){T("Native reminders are available after installing the Android app.");return;}let perm=await LocalNotifications.checkPermissions();if(perm.display!=="granted")perm=await LocalNotifications.requestPermissions();if(perm.display!=="granted"){T("Notification permission was not granted.");return;}const [hh,mi]=String(time||"09:00").split(":").map(Number);const at=new Date();at.setHours(hh,mi,0,0);if(at<=new Date())at.setDate(at.getDate()+1);await LocalNotifications.schedule({notifications:[{id:Math.floor(Date.now()%2147483000),title,body,schedule:{at,every:"day"}}]});T("Daily reminder scheduled.");}catch(e){T("Reminder could not be scheduled: "+String(e));}};
-const addButton=(label:string,kind:string)=><button className="secondary" onClick={()=>add(kind)}><Plus size={14}/>{label}</button>;
-const head=(title:string,sub:string)=><div className="head"><div><small>LIFE OS WORKSPACE</small><h1>{title}</h1><p>{sub}</p></div></div>;
-const stat=(title:string,value:any,sub:string)=><div className="card stat"><small>{title}</small><b>{value}</b><span>{sub}</span></div>;
-const taskRow=(t:Task)=><div className="row" key={t.id}><input type="checkbox" checked={t.done} onChange={e=>patch({tasks:d.tasks.map(x=>x.id===t.id?{...x,done:e.target.checked}:x)})}/><div className="grow"><b>{t.title}</b><small>{t.area} · {t.due} · {t.time}</small></div><em className={t.priority}>{t.priority}</em><button className="secondary" title="Schedule reminder" onClick={()=>scheduleReminder(t)}><Bell size={13}/></button></div>;
-const formModal=modal!==""?<div className="shade"><div className="modal"><div className="between"><h2>Add {modal}</h2><button onClick={()=>M("")}><X/></button></div><div className="fields">{modal==="task"?<>{field("title","Task title")}{field("area","Area")}{field("due","Due date","date")}{field("time","Time","time")}{field("priority","Priority")}{field("repeat","Repeat")}</>:null}{["expense","income"].includes(modal)?<>{field("label","Description")}{field("amount","Amount ₹","number")}{field("date","Date","date")}{modal==="expense"&&field("category","Category")}</>:null}{modal==="budget"&&<>{field("category","Budget category")}{field("amount","Monthly limit ₹","number")}{field("month","Month (YYYY-MM)")}</>}{modal==="bible"&&<>{field("passage","Bible passage (e.g. John 3:16-21)")}{field("date","Reading date","date")}{field("reflection","Reflection / notes")}</>}{modal==="study"&&<>{field("title","Assignment / subject")}{field("type","Type")}{field("due","Due date","date")}</>}{modal==="goal"&&<>{field("title","Goal")}{field("area","Area")}{field("target","Target date","date")}</>}{modal==="checkin"&&<>{field("mood","Mood 1–5","number")}{field("sleepHours","Sleep hours","number")}{field("energy","Energy 1–5","number")}{field("note","Notes")}</>}{modal==="meal"&&<>{field("name","Meal")}{field("calories","Estimated calories","number")}</>}{modal==="med"&&<>{field("name","Medicine name")}{field("instruction","Prescription instruction")}{field("time","Reminder time","time")}</>}{["prayer","journal","skincare","relationship"].includes(modal)&&<>{field("title","Title")}{field("note",modal==="skincare"?"Product / reaction / notes":"Note")}{field("date","Date","date")}</>}{modal==="habit"&&<>{field("name","Habit name")}{field("area","Area")}{field("time","Preferred time","time")}</>}{modal==="document"&&<>{field("name","Document title")}{field("notes","Summary / action items")}<label>Attach TXT / Markdown / CSV<input type="file" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" onChange={async e=>{const file=e.target.files?.[0];if(file){const content=await file.text();V({...form,name:form.name||file.name,notes:content.slice(0,40000)})}}}/></label></>}{modal==="watch"&&<>{field("symbol","Ticker / research topic")}{field("note","Research notes")}</>}</div><div className="between"><button className="secondary" onClick={()=>M("")}>Cancel</button><button className="primary" onClick={saveForm}>Save</button></div></div></div>:null;
-return <div className={`app ${d.settings.theme}`}><aside><div className="logo">L<span>IFE OS</span></div><nav>{NAV.map(([id,label])=>{const I=icons[id];return <button className={page===id?"active":""} onClick={()=>P(id)}><I size={17}/>{label}</button>})}</nav><small className="aside-foot">Local-first · {d.settings.online?"Online selected":"Offline mode"}</small></aside><main><header><b>{NAV.find(x=>x[0]===page)?.[1]}</b><span>{new Date().toLocaleDateString()}</span></header><section>
-{page==="home"&&<>{head(`Good ${new Date().getHours()<12?"morning":new Date().getHours()<18?"afternoon":"evening"}${d.settings.name?", "+d.settings.name:""}.`,"Your life, connected. Review priorities and progress in one place.")}<div className="hero"><small>YOUR PERSONAL AI COORDINATOR</small><h2>One brain. Sixteen specialists.</h2><p>Plan your day, support your wellbeing and coordinate goals — while you stay in control.</p><button onClick={()=>P("brain")}>Talk to Central Brain →</button></div><div className="stats">{stat("Open tasks",pending.length,`${done.length} completed`)}{stat("Study items",d.study.filter(x=>!x.done).length,"Pending")}{stat("Monthly expenses","₹"+d.expenses.filter(x=>x.date?.startsWith(today().slice(0,7))).reduce((s,x)=>s+Number(x.amount||0),0),"Recorded")}{stat("AI agents","16",`${d.runs.length} recent runs`)}</div><div className="between"><h2>Today's priorities</h2>{addButton("Add task","task")}</div><div className="card">{d.tasks.filter(t=>t.due===today()).map(taskRow)}{!d.tasks.some(t=>t.due===today())&&<p className="muted">No tasks today.</p>}</div><div className="between"><h2>Agent intelligence</h2><button className="link" onClick={()=>P("agents")}>View all →</button></div><div className="grid">{AGENTS.slice(0,4).map(a=><div className="card"><b>{a.name}</b><small>{a.area}</small><p>{a.description}</p><button className="secondary" onClick={()=>run([a.id])}>Run agent</button></div>)}</div></>}
-{page==="brain"&&<>{head("AI Central Brain","Main conversation and coordinated recommendations.")}<div className="brain card"><div className="between"><b><BrainCircuit/> Central Brain</b><span>{d.settings.online?"Online AI selected":"Offline intelligence"}</span></div><div className="messages">{d.chats.length===0&&<div className="welcome"><BrainCircuit size={42}/><h2>What would you like to organise?</h2><p>Ask about your day, health habits, finances, study plan or personal goals.</p>{["Plan my day","Give me a progress report","Help balance study and sleep"].map(s=><button className="secondary" onClick={()=>Q(s)}>{s}</button>)}</div>}{d.chats.map(m=><div className={"bubble "+m.role}><small>{m.role==="user"?"YOU":"CENTRAL BRAIN"}</small><p>{m.content}</p></div>)}{busy&&<p>Thinking…</p>}</div><form onSubmit={e=>{e.preventDefault();send()}}><input value={q} onChange={e=>Q(e.target.value)} placeholder="Ask your Central Brain…"/><button className="primary"><Send size={16}/></button></form><small className="muted">Offline uses local rules. Online AI requires a secured, configured backend.</small></div><div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={()=>run()}>Run all agents</button></div><Findings findings={d.findings.slice(0,10)}/></>}
-{page==="agents"&&<>{head("AI Agents","All 16 specialised agents, individual activity and findings.")}<div className="between"><div className="filters">{["All","Productivity","Health","Wellness","Finance","Learning","Personal","Research","System"].map(x=><button className={filter===x?"chosen":""} onClick={()=>F(x)}>{x}</button>)}</div><button className="primary" onClick={()=>run()}> <Play size={14}/> Run all</button></div><div className="grid">{AGENTS.filter(a=>filter==="All"||a.area===filter).map(a=><div className="card"><div className="between"><span className="agent-icon"><Bot/></span><small>{d.runs.filter(r=>r.agentId===a.id).length} runs</small></div><small>{a.area}</small><h3>{a.name}</h3><p>{a.description}</p><button className="secondary" onClick={()=>run([a.id])}>Run agent</button></div>)}</div><h2>Agent activity</h2><div className="card">{d.runs.slice(0,30).map(r=><div className="row"><Bot/><div className="grow"><b>{AGENTS.find(a=>a.id===r.agentId)?.name}</b><small>{r.summary} · {new Date(r.createdAt).toLocaleString()}</small></div><span className="ok">Completed</span></div>)}</div><h2>Findings</h2><Findings findings={d.findings}/></>}
-{page==="day"&&<>{head("My Day","Timetable, tasks, routines and reminders.")}<div className="actions">{addButton("Add task","task")}<button className="secondary" onClick={()=>T("Native Android reminder scheduling is in the next integration step.")}><Bell size={14}/> Reminder settings</button></div><div className="stats">{stat("Open",pending.length,"Tasks")}{stat("Completed",done.length,"Tasks")}{stat("Due today",pending.filter(t=>t.due===today()).length,"Tasks")}</div><div className="card">{d.tasks.sort((a,b)=>(a.due+a.time).localeCompare(b.due+b.time)).map(taskRow)}</div><h2>Daily routines & habits</h2>{addButton("Add habit","habit")}<div className="card">{d.habits.map(h=><div className="row"><input type="checkbox" checked={h.done} onChange={e=>patch({habits:d.habits.map(x=>x.id===h.id?{...x,done:e.target.checked}:x)})}/><b>{h.name}</b><small>{h.area}</small></div>)}</div></>}
-{page==="health"&&<>{head("Health","Health, diet, sleep, medication and skincare.")}<div className="actions">{addButton("Health check-in","checkin")}{addButton("Log meal","meal")}{addButton("Medication","med")}{addButton("Skincare note","skincare")}</div><div className="grid"><DataCard title="Health check-ins" icon={<HeartPulse/>} rows={d.checkins.map(x=>`${x.date}: mood ${x.mood}/5 · energy ${x.energy}/5 · sleep ${x.sleepHours}h`)}/><div className="card"><h3><Pill/>Medication reminders</h3>{d.medications.length?d.medications.map(x=><div className="row" key={x.id}><div className="grow"><b>{x.name}</b><small>{x.time} · {x.instruction}</small></div><button className="secondary" onClick={()=>patch({medications:d.medications.map(m=>m.id===x.id?{...m,takenAt:m.takenAt?.slice(0,10)===today()?null:new Date().toISOString()}:m)})}>{x.takenAt?.slice(0,10)===today()?"Taken today":"Mark taken"}</button></div>):<p className="muted">No medication reminders yet.</p>}</div><DataCard title="Meals & nutrition" icon={<Apple/>} rows={d.meals.map(x=>`${x.name} · ${x.calories} kcal · ${x.date}`)}/><DataCard title="Sleep intelligence" icon={<Moon/>} rows={[d.checkins.length?`Latest: ${d.checkins[0].sleepHours} hours`:"No sleep records yet"]}/><DataCard title="Skincare routine" icon={<Activity/>} rows={d.journal.filter(x=>x.category==="skincare").map(x=>x.note)}/></div><p className="muted">Health insights are based on self-entered data. No diagnosis or medication changes are provided.</p></>}
-{page==="finance"&&<>{head("Finance","Budget, expenses, income and savings goals.")}<div className="actions">{addButton("Add expense","expense")}{addButton("Add income","income")}{addButton("Monthly budget","budget")}{addButton("Savings goal","goal")}</div><div className="stats">{stat("Income","₹"+d.income.reduce((s,x)=>s+Number(x.amount||0),0),"Recorded")}{stat("Expenses","₹"+d.expenses.reduce((s,x)=>s+Number(x.amount||0),0),"Recorded")}{stat("Balance","₹"+(d.income.reduce((s,x)=>s+Number(x.amount||0),0)-d.expenses.reduce((s,x)=>s+Number(x.amount||0),0)),"Recorded")}</div><div className="grid"><DataCard title="Income" rows={d.income.map(x=>`${x.label} · ₹${x.amount} · ${x.date}`)}/><DataCard title="Expenses" rows={d.expenses.map(x=>`${x.label} · ₹${x.amount} · ${x.category} · ${x.date}`)}/><DataCard title="Monthly budgets" rows={d.budgets.map(x=>`${x.category} · ₹${x.amount} · ${x.month||"No month set"}`)}/><DataCard title="Savings goals" rows={d.goals.filter(x=>x.area==="Finance").map(x=>`${x.title} · ${x.progress||0}%`)}/></div></>}
-{page==="study"&&<>{head("Study & Career","Assignments, learning roadmaps and professional goals.")}<div className="actions">{addButton("Add assignment","study")}{addButton("Add career goal","goal")}</div><div className="grid"><DataCard title="Assignments & learning" icon={<GraduationCap/>} rows={d.study.map(x=>`${x.title} · ${x.type} · ${x.due} · ${x.done?"Done":"Pending"}`)}/><DataCard title="Career & skills" icon={<BriefcaseBusiness/>} rows={d.goals.filter(x=>["Career","Study"].includes(x.area)).map(x=>`${x.title} · ${x.target} · ${x.progress||0}%`)}/></div></>}
-{page==="spiritual"&&<>{head("Spiritual Growth","Bible, prayer and spiritual discipline.")}<div className="verse"><small>KJV · PROVERBS 16:3</small><blockquote>“Commit thy works unto the LORD, and thy thoughts shall be established.”</blockquote></div><div className="actions">{addButton("Bible reading","bible")}{addButton("Prayer note","prayer")}{addButton("Private journal","journal")}{addButton("Spiritual goal","goal")}</div><div className="grid"><DataCard title="Bible reading log" icon={<BookOpen/>} rows={d.bibleReadings.map(x=>`${x.date} · ${x.passage} · ${x.reflection||""}`)}/><DataCard title="Prayer notes" icon={<BookOpen/>} rows={d.prayers.map(x=>`${x.title} · ${x.note}`)}/><DataCard title="Private journal" icon={<FileText/>} rows={d.journal.map(x=>`${x.title} · ${x.note}`)}/></div><p className="muted">Encouragement without guilt when a planned habit is missed.</p></>}
-{page==="personal"&&<>{head("Personal Life","Relationships, mental wellness and digital balance.")}<div className="actions">{addButton("Mood check-in","checkin")}{addButton("Relationship reflection","relationship")}{addButton("Personal goal","goal")}{addButton("Digital habit","habit")}</div><div className="grid"><DataCard title="Mental wellness" icon={<Smile/>} rows={d.checkins.map(x=>`${x.date} · mood ${x.mood}/5 · ${x.note}`)}/><DataCard title="Relationships" icon={<Users/>} rows={d.journal.filter(x=>x.category==="relationship").map(x=>`${x.title} · ${x.note}`)}/><DataCard title="Digital wellbeing" icon={<Smartphone/>} rows={d.habits.filter(x=>x.area==="Digital").map(x=>`${x.name} · ${x.done?"Done":"Pending"}`)}/></div></>}
-{page==="research"&&<>{head("Research & Documents","Market analysis, watchlists and document intelligence.")}<div className="actions">{addButton("Add watchlist item","watch")}{addButton("Add document note","document")}</div><div className="grid"><DataCard title="Market research" icon={<ChartNoAxesCombined/>} rows={d.watchlist.map(x=>`${x.symbol} · ${x.note}`)}/><DataCard title="Document intelligence" icon={<Files/>} rows={d.documents.map(x=>`${x.name} · ${x.notes}`)}/></div><p className="muted">Live market data, trading and full PDF/DOC extraction are not connected in this starter.</p></>}
-{page==="reports"&&<>{head("Reports","Daily, weekly and monthly progress snapshots.")}<div className="grid"><DataCard title="Daily report" rows={[`Tasks completed today: ${done.filter(x=>x.due===today()).length}`,`Tasks remaining today: ${pending.filter(x=>x.due===today()).length}`,`Check-ins today: ${d.checkins.filter(x=>x.date===today()).length}`,`Meals logged today: ${d.meals.filter(x=>x.date===today()).length}`]}/><DataCard title="Weekly report" rows={[`Tasks completed: ${done.filter(x=>x.due>=weekStart()&&x.due<=today()).length}`,`Study items completed: ${d.study.filter(x=>x.done&&x.due>=weekStart()&&x.due<=today()).length}`,`Health check-ins: ${d.checkins.filter(x=>x.date>=weekStart()&&x.date<=today()).length}`,`Agent runs: ${d.runs.filter(x=>x.createdAt.slice(0,10)>=weekStart()).length}`]}/><DataCard title="Monthly report" rows={[`Income: ₹${d.income.filter(x=>x.date?.startsWith(today().slice(0,7))).reduce((s,x)=>s+Number(x.amount||0),0)}`,`Expenses: ₹${d.expenses.filter(x=>x.date?.startsWith(today().slice(0,7))).reduce((s,x)=>s+Number(x.amount||0),0)}`,`Tasks completed: ${done.filter(x=>x.due?.startsWith(today().slice(0,7))).length}`,`Goals: ${d.goals.length}`]}/></div><h2>Agent insights</h2><Findings findings={d.findings}/></>}
-{page==="settings"&&<>{head("Settings & Privacy","AI modes, permissions, backups and security.")}<div className="card settings"><Setting title="Online AI mode" detail="Requires a short-lived signed access token and secured Worker." value={d.settings.online} change={v=>{if(v&&!authToken){T("Sign in first to enable authenticated online AI.");return;}patch({settings:{...d.settings,online:v}})}}/><div className="auth-panel"><b>Secure account for Online AI</b><small>{authClient?(authToken?"Signed in · session token refreshes automatically":"Sign in to enable authenticated online AI."):"Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your GitHub environment to enable sign-in."}</small><input type="email" autoComplete="email" placeholder="Email address" value={authEmail} onChange={e=>AE(e.target.value)}/><input type="password" autoComplete="current-password" placeholder="Password" value={authPassword} onChange={e=>AP(e.target.value)}/><div className="actions"><button className="secondary" disabled={!authClient} onClick={async()=>{const{error}=await authClient!.auth.signInWithPassword({email:authEmail,password:authPassword});AS(error?error.message:"Signed in successfully.");}} >Sign in</button><button className="secondary" disabled={!authClient} onClick={async()=>{const{error}=await authClient!.auth.signUp({email:authEmail,password:authPassword});AS(error?error.message:"Sign-up submitted. Check your email if confirmation is enabled.");}}>Create account</button><button className="secondary" disabled={!authClient||!authToken} onClick={async()=>{await authClient!.auth.signOut();AS("Signed out.");}}>Sign out</button></div>{authStatus&&<small>{authStatus}</small>}</div><Setting title="Allow sensitive context sharing" detail="Only enable after reviewing backend data handling." value={d.settings.shareSensitive} change={v=>patch({settings:{...d.settings,shareSensitive:v}})}/><Setting title="Notifications" detail="Enable or disable native task and medication reminders." value={d.settings.notifications} change={v=>patch({settings:{...d.settings,notifications:v}})}/><div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e=>patch({settings:{...d.settings,name:e.target.value}})}/></div><div className="row"><b>Appearance</b><select value={d.settings.theme} onChange={e=>patch({settings:{...d.settings,theme:e.target.value}})}><option value="dark">Dark</option><option value="light">Light</option></select></div><div className="row"><b>Backup & restore</b><button className="secondary" onClick={()=>backup(d)}><Download size={14}/> Export JSON</button><label className="secondary">Import JSON <input type="file" accept="application/json" hidden onChange={async e=>{if(e.target.files?.[0])try{S(await restore(e.target.files[0]));T("Backup restored.")}catch(x){T(String(x))}}}/></label></div><div className="row"><b>Clear local data</b><button className="danger" onClick={()=>{if(confirm("Delete all LIFE OS data? Export backup first.")){localStorage.removeItem("life-os-data-v1");S(initial)}}}><Trash2 size={14}/> Clear data</button></div></div><p className="muted">Local storage is not encrypted in this starter. JSON backups contain personal information. Secure authentication, encryption and verified cloud sync are future production requirements.</p></>}
-</section></main>{formModal}{toast&&<div className="toast">{toast}<button onClick={()=>T("")}>×</button></div>}</div>}
-function DataCard({title,rows,icon}:{title:string;rows:string[];icon?:any}){return <div className="card"><h3>{icon}{title}</h3>{rows.length?rows.map(x=><div className="list-row">{x}</div>):<p className="muted">No entries yet.</p>}</div>}
-function Findings({findings}:{findings:any[]}){return <div className="grid">{findings.map(f=><div className="card"><small>{AGENTS.find(a=>a.id===f.agentId)?.name} · {f.priority}</small><h3>{f.title}</h3><p>{f.detail}</p></div>)}{!findings.length&&<p className="muted">No findings yet. Run agents to generate local recommendations.</p>}</div>}
-function Setting({title,detail,value,change}:{title:string;detail:string;value:boolean;change:(v:boolean)=>void}){return <div className="setting"><div><b>{title}</b><small>{detail}</small></div><input type="checkbox" checked={value} onChange={e=>change(e.target.checked)}/></div>}
+import { useEffect, useState } from "react";
+import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Play, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity } from "lucide-react";
+import { AGENTS, NAV, initial } from "./data";
+import { load, save, backup, restore, clearData } from "./storage";
+import { runAll, brainReply, byPriority } from "./agents/engine";
+import { askOnline } from "./agents/online";
+import { authClient } from "./auth";
+import { isToday, thisMonth, today, weekStart } from "./dates";
+import { toggleTask } from "./tasks";
+import { syncReminders } from "./reminders";
+import type { Data, AgentId, Task } from "./types";
+
+const icons: any = { home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
+const uid = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const total = (rows: any[]) => rows.reduce((s, x) => s + Number(x.amount || 0), 0);
+
+type Kind = "task" | "expense" | "income" | "budget" | "bible" | "study" | "goal" | "checkin" | "meal" | "med" | "prayer" | "journal" | "skincare" | "relationship" | "habit" | "document" | "watch";
+type ListKey = "tasks" | "expenses" | "income" | "budgets" | "bibleReadings" | "study" | "goals" | "checkins" | "meals" | "medications" | "prayers" | "journal" | "habits" | "documents" | "watchlist";
+type FieldDef = { k: string; label: string; type?: string; options?: string[]; required?: boolean };
+
+const AREAS = ["Personal", "Study", "Career", "Health", "Finance", "Spiritual", "Relationships", "Digital"];
+const note = (label: string): FieldDef[] => [{ k: "title", label: "Title", required: true }, { k: "note", label }, { k: "date", label: "Date", type: "date" }];
+
+const FORMS: Record<Kind, { list: ListKey; name: string; fields: FieldDef[] }> = {
+  task: { list: "tasks", name: "task", fields: [{ k: "title", label: "Task title", required: true }, { k: "area", label: "Area", options: AREAS }, { k: "due", label: "Due date", type: "date", required: true }, { k: "time", label: "Time", type: "time", required: true }, { k: "priority", label: "Priority", options: ["normal", "low", "high", "urgent"] }, { k: "repeat", label: "Repeat", options: ["None", "Daily", "Weekly"] }, { k: "remind", label: "Remind me", type: "checkbox" }] },
+  expense: { list: "expenses", name: "expense", fields: [{ k: "label", label: "Description", required: true }, { k: "amount", label: "Amount ₹", type: "number", required: true }, { k: "date", label: "Date", type: "date" }, { k: "category", label: "Category" }] },
+  income: { list: "income", name: "income", fields: [{ k: "label", label: "Description", required: true }, { k: "amount", label: "Amount ₹", type: "number", required: true }, { k: "date", label: "Date", type: "date" }] },
+  budget: { list: "budgets", name: "monthly budget", fields: [{ k: "category", label: "Budget category", required: true }, { k: "amount", label: "Monthly limit ₹", type: "number", required: true }, { k: "month", label: "Month", type: "month" }] },
+  bible: { list: "bibleReadings", name: "Bible reading", fields: [{ k: "passage", label: "Passage (e.g. John 3:16-21)", required: true }, { k: "date", label: "Reading date", type: "date" }, { k: "reflection", label: "Reflection / notes" }] },
+  study: { list: "study", name: "study item", fields: [{ k: "title", label: "Assignment / subject", required: true }, { k: "type", label: "Type", options: ["Assignment", "Exam", "Revision", "Course"] }, { k: "due", label: "Due date", type: "date" }] },
+  goal: { list: "goals", name: "goal", fields: [{ k: "title", label: "Goal", required: true }, { k: "area", label: "Area", options: AREAS }, { k: "target", label: "Target date", type: "date" }] },
+  checkin: { list: "checkins", name: "check-in", fields: [{ k: "date", label: "Date", type: "date" }, { k: "mood", label: "Mood", options: ["", "1", "2", "3", "4", "5"] }, { k: "sleepHours", label: "Sleep hours", type: "number" }, { k: "energy", label: "Energy", options: ["", "1", "2", "3", "4", "5"] }, { k: "note", label: "Notes" }] },
+  meal: { list: "meals", name: "meal", fields: [{ k: "name", label: "Meal", required: true }, { k: "calories", label: "Estimated calories", type: "number" }, { k: "date", label: "Date", type: "date" }] },
+  med: { list: "medications", name: "medication", fields: [{ k: "name", label: "Medicine name", required: true }, { k: "instruction", label: "Prescription instruction" }, { k: "time", label: "Reminder time", type: "time", required: true }] },
+  prayer: { list: "prayers", name: "prayer note", fields: note("Note") },
+  journal: { list: "journal", name: "journal entry", fields: note("Note") },
+  skincare: { list: "journal", name: "skincare note", fields: note("Product / reaction / notes") },
+  relationship: { list: "journal", name: "relationship reflection", fields: note("Note") },
+  habit: { list: "habits", name: "habit", fields: [{ k: "name", label: "Habit name", required: true }, { k: "area", label: "Area", options: AREAS }, { k: "time", label: "Preferred time", type: "time" }] },
+  document: { list: "documents", name: "document note", fields: [{ k: "name", label: "Document title", required: true }, { k: "notes", label: "Summary / action items" }] },
+  watch: { list: "watchlist", name: "watchlist item", fields: [{ k: "symbol", label: "Ticker / research topic", required: true }, { k: "note", label: "Research notes" }] },
+};
+
+const defaults = (kind: Kind): any => {
+  const base: any = { date: today() };
+  if (kind === "task") return { ...base, due: today(), time: "09:00", priority: "normal", area: "Personal", repeat: "None", remind: true };
+  if (kind === "study") return { ...base, due: today(), type: "Assignment" };
+  if (kind === "med") return { ...base, time: "09:00" };
+  if (kind === "budget") return { ...base, month: thisMonth() };
+  if (kind === "goal" || kind === "habit") return { ...base, area: "Personal" };
+  return base;
+};
+
+export default function App() {
+  const [d, setData] = useState<Data>(load);
+  const [page, setPage] = useState("home");
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [authToken, setAuthToken] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authStatus, setAuthStatus] = useState("");
+  const [toast, setToast] = useState("");
+  const [filter, setFilter] = useState("All");
+  const [modal, setModal] = useState<Kind | "">("");
+  const [form, setForm] = useState<any>({});
+  const [day, setDay] = useState(today);
+  const [wake, setWake] = useState(0);
+
+  useEffect(() => save(d), [d]);
+  useEffect(() => {
+    if (!authClient) return;
+    authClient.auth.getSession().then(({ data }) => setAuthToken(data.session?.access_token || ""));
+    const { data: { subscription } } = authClient.auth.onAuthStateChange((_event, session) => setAuthToken(session?.access_token || ""));
+    return () => subscription.unsubscribe();
+  }, []);
+  useEffect(() => {
+    // Refresh dates and reminders when the app comes back to the front, and after midnight.
+    const onShow = () => { if (document.visibilityState === "visible") { setDay(today()); setWake(n => n + 1); } };
+    document.addEventListener("visibilitychange", onShow);
+    const timer = setInterval(() => setDay(today()), 60000);
+    return () => { document.removeEventListener("visibilitychange", onShow); clearInterval(timer); };
+  }, []);
+  useEffect(() => {
+    syncReminders(d).then(problem => { if (problem) setToast(problem); });
+  }, [d.tasks, d.medications, d.settings.notifications, day, wake]);
+  useEffect(() => {
+    if (!toast) return;
+    const x = setTimeout(() => setToast(""), 3500);
+    return () => clearTimeout(x);
+  }, [toast]);
+
+  const patch = (x: Partial<Data>) => setData(a => ({ ...a, ...x }));
+  const settings = (x: Partial<Data["settings"]>) => setData(a => ({ ...a, settings: { ...a.settings, ...x } }));
+  const update = (list: ListKey, id: string, changes: any) => setData(a => ({ ...a, [list]: (a[list] as any[]).map(r => (r.id === id ? { ...r, ...changes } : r)) }));
+  const remove = (list: ListKey, id: string) => {
+    if (confirm("Delete this entry?")) setData(a => ({ ...a, [list]: (a[list] as any[]).filter(r => r.id !== id) }));
+  };
+
+  const open = (kind: Kind, preset: any = {}) => { setForm({ ...defaults(kind), ...preset }); setModal(kind); };
+  const close = () => { setModal(""); setForm({}); };
+  const saveForm = () => {
+    if (!modal) return;
+    const { list, fields } = FORMS[modal];
+    const missing = fields.find(f => f.required && !String(form[f.k] ?? "").trim());
+    if (missing) { setToast(`Please fill in: ${missing.label}`); return; }
+    const record = { ...form };
+    for (const f of fields) if (f.type === "number" && record[f.k] !== undefined && record[f.k] !== "") record[f.k] = Number(record[f.k]);
+    if (record.id) update(list, record.id, record);
+    else {
+      record.id = uid();
+      if (modal === "task" || modal === "study") record.done = false;
+      if (modal === "goal") record.progress = 0;
+      if (modal === "med") record.takenAt = null;
+      if (modal === "journal") record.category = "personal";
+      if (modal === "skincare" || modal === "relationship") record.category = modal;
+      setData(a => ({ ...a, [list]: [record, ...(a[list] as any[])] }));
+    }
+    close();
+  };
+
+  const run = (ids?: AgentId[]) => {
+    const runs = runAll(d, ids);
+    const reviewed = new Set(runs.map(r => r.agentId));
+    const findings = [...runs.flatMap(r => r.findings), ...d.findings.filter(f => !reviewed.has(f.agentId))].sort(byPriority);
+    patch({ runs: [...runs, ...d.runs].slice(0, 100), findings });
+    setToast(runs.length === 1 ? `Review done: ${runs[0].summary}.` : `${runs.length} agent reviews completed.`);
+  };
+
+  const send = async () => {
+    if (!q.trim() || busy) return;
+    const msg = q.trim();
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg }] }));
+    setQ("");
+    setBusy(true);
+    let reply = "";
+    try {
+      reply = d.settings.online ? await askOnline(msg, d, authToken) : brainReply(msg, d);
+    } catch (e) {
+      reply = `Online AI unavailable (${e instanceof Error ? e.message : e}). Offline answer:\n\n${brainReply(msg, d)}`;
+    }
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply }] }));
+    setBusy(false);
+  };
+
+  const actions = (kind: Kind, row: any) => (
+    <>
+      <button className="icon-btn" title="Edit" onClick={() => open(kind, row)}><Pencil size={13} /></button>
+      <button className="icon-btn" title="Delete" onClick={() => remove(FORMS[kind].list, row.id)}><Trash2 size={13} /></button>
+    </>
+  );
+  const card = (title: string, icon: any, rows: any[], kind: Kind, text: (r: any) => string, extra?: (r: any) => any) => (
+    <div className="card">
+      <h3>{icon}{title}</h3>
+      {rows.length ? rows.map(r => (
+        <div className="list-row" key={r.id}>
+          <span className="grow">{text(r)}</span>
+          {extra?.(r)}
+          {actions(kind, r)}
+        </div>
+      )) : <p className="muted">No entries yet.</p>}
+    </div>
+  );
+  const progress = (g: any) => (
+    <>
+      <button className="icon-btn" title="Less progress" onClick={() => update("goals", g.id, { progress: Math.max(0, Number(g.progress || 0) - 10) })}>−</button>
+      <button className="icon-btn" title="More progress" onClick={() => update("goals", g.id, { progress: Math.min(100, Number(g.progress || 0) + 10) })}>+</button>
+    </>
+  );
+  const goalText = (g: any) => `${g.title}${g.target ? " · by " + g.target : ""} · ${g.progress || 0}%`;
+
+  const addButton = (label: string, kind: Kind, preset?: any) => <button className="secondary" onClick={() => open(kind, preset)}><Plus size={14} />{label}</button>;
+  const head = (title: string, sub: string) => <div className="head"><div><small>LIFE OS WORKSPACE</small><h1>{title}</h1><p>{sub}</p></div></div>;
+  const stat = (title: string, value: any, sub: string) => <div className="card stat"><small>{title}</small><b>{value}</b><span>{sub}</span></div>;
+
+  const taskRow = (t: Task) => (
+    <div className="row" key={t.id}>
+      <input type="checkbox" checked={t.done} onChange={e => patch({ tasks: toggleTask(d.tasks, t.id, e.target.checked, uid()) })} />
+      <div className="grow"><b>{t.title}</b><small>{t.area} · {t.due} · {t.time}{t.repeat !== "None" ? " · " + t.repeat : ""}</small></div>
+      <em className={t.priority}>{t.priority}</em>
+      <button className={"icon-btn" + (t.remind ? " on" : "")} title={t.remind ? "Reminder on" : "Reminder off"} onClick={() => { update("tasks", t.id, { remind: !t.remind }); setToast(t.remind ? "Reminder off." : "Reminder on. It rings in the Android app."); }}>
+        {t.remind ? <Bell size={13} /> : <BellOff size={13} />}
+      </button>
+      {actions("task", t)}
+    </div>
+  );
+
+  const pending = d.tasks.filter(t => !t.done);
+  const done = d.tasks.filter(t => t.done);
+  const doneOn = (t: Task) => t.completedOn || t.due;
+  const sorted = [...d.tasks].sort((a, b) => Number(a.done) - Number(b.done) || (a.due + a.time).localeCompare(b.due + b.time));
+  const month = thisMonth();
+  const habitBox = (h: any) => <input type="checkbox" checked={h.doneOn === today()} onChange={e => update("habits", h.id, { doneOn: e.target.checked ? today() : null })} />;
+
+  const formModal = modal !== "" && (
+    <div className="shade">
+      <div className="modal">
+        <div className="between"><h2>{form.id ? "Edit" : "Add"} {FORMS[modal].name}</h2><button onClick={close}><X /></button></div>
+        <div className="fields">
+          {FORMS[modal].fields.map(f => (
+            <label key={f.k}>{f.label}
+              {f.options ? (
+                <select value={form[f.k] ?? ""} onChange={e => setForm({ ...form, [f.k]: e.target.value })}>
+                  {f.options.map(o => <option key={o} value={o}>{o || "—"}</option>)}
+                </select>
+              ) : f.type === "checkbox" ? (
+                <input type="checkbox" checked={!!form[f.k]} onChange={e => setForm({ ...form, [f.k]: e.target.checked })} />
+              ) : (
+                <input type={f.type || "text"} value={form[f.k] ?? ""} onChange={e => setForm({ ...form, [f.k]: e.target.value })} />
+              )}
+            </label>
+          ))}
+          {modal === "document" && (
+            <label>Attach TXT / Markdown / CSV
+              <input type="file" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" onChange={async e => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const content = await file.text();
+                setForm((f: any) => ({ ...f, name: f.name || file.name, notes: content.slice(0, 40000) }));
+              }} />
+            </label>
+          )}
+        </div>
+        <div className="between"><button className="secondary" onClick={close}>Cancel</button><button className="primary" onClick={saveForm}>Save</button></div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className={`app ${d.settings.theme}`}>
+      <aside>
+        <div className="logo">L<span>IFE OS</span></div>
+        <nav>{NAV.map(([id, label]) => { const I = icons[id]; return <button key={id} className={page === id ? "active" : ""} onClick={() => setPage(id)}><I size={17} />{label}</button>; })}</nav>
+        <small className="aside-foot">Local-first · {d.settings.online ? "Online selected" : "Offline mode"}</small>
+      </aside>
+      <main>
+        <header><b>{NAV.find(x => x[0] === page)?.[1]}</b><span>{new Date().toLocaleDateString()}</span></header>
+        <section>
+          {page === "home" && <>
+            {head(`Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}${d.settings.name ? ", " + d.settings.name : ""}.`, "Your life, connected. Review priorities and progress in one place.")}
+            <div className="hero"><small>YOUR PERSONAL COORDINATOR</small><h2>One brain. Sixteen specialists.</h2><p>Plan your day, support your wellbeing and coordinate goals — while you stay in control.</p><button onClick={() => setPage("brain")}>Talk to Central Brain →</button></div>
+            <div className="stats">{stat("Open tasks", pending.length, `${done.length} completed`)}{stat("Study items", d.study.filter(x => !x.done).length, "Pending")}{stat("Monthly expenses", "₹" + total(d.expenses.filter(x => x.date?.startsWith(month))), "Recorded")}{stat("AI agents", "16", `${d.runs.length} recent runs`)}</div>
+            <div className="between"><h2>Today's priorities</h2>{addButton("Add task", "task")}</div>
+            <div className="card">{sorted.filter(t => !t.done && t.due <= today()).map(taskRow)}{!pending.some(t => t.due <= today()) && <p className="muted">Nothing due today.</p>}</div>
+            <div className="between"><h2>Agent intelligence</h2><button className="link" onClick={() => setPage("agents")}>View all →</button></div>
+            <div className="grid">{AGENTS.slice(0, 4).map(a => <div className="card" key={a.id}><b>{a.name}</b><small>{a.area}</small><p>{a.description}</p><button className="secondary" onClick={() => run([a.id])}>Run agent</button></div>)}</div>
+          </>}
+
+          {page === "brain" && <>
+            {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
+            <div className="brain card">
+              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{d.settings.online ? "Online AI selected" : "Offline rules"}</span></div>
+              <div className="messages">
+                {d.chats.length === 0 && <div className="welcome"><BrainCircuit size={42} /><h2>What would you like to organise?</h2><p>Ask about your day, health habits, finances, study plan or personal goals.</p>{["Plan my day", "Give me a progress report", "Help balance study and sleep"].map(s => <button key={s} className="secondary" onClick={() => setQ(s)}>{s}</button>)}</div>}
+                {d.chats.map(m => <div key={m.id} className={"bubble " + m.role}><small>{m.role === "user" ? "YOU" : "CENTRAL BRAIN"}</small><p>{m.content}</p></div>)}
+                {busy && <p>Thinking…</p>}
+              </div>
+              <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button className="primary"><Send size={16} /></button></form>
+              <small className="muted">Offline uses fixed rules. Online AI needs your own configured server.</small>
+            </div>
+            <div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={() => run()}>Run all agents</button></div>
+            <Findings findings={d.findings.slice(0, 10)} />
+          </>}
+
+          {page === "agents" && <>
+            {head("AI Agents", "All 16 specialised agents, individual activity and findings.")}
+            <div className="between"><div className="filters">{["All", "Productivity", "Health", "Wellness", "Finance", "Learning", "Personal", "Research", "System"].map(x => <button key={x} className={filter === x ? "chosen" : ""} onClick={() => setFilter(x)}>{x}</button>)}</div><button className="primary" onClick={() => run()}><Play size={14} /> Run all</button></div>
+            <div className="grid">{AGENTS.filter(a => filter === "All" || a.area === filter).map(a => <div className="card" key={a.id}><div className="between"><span className="agent-icon"><Bot /></span><small>{d.runs.filter(r => r.agentId === a.id).length} runs</small></div><small>{a.area}</small><h3>{a.name}</h3><p>{a.description}</p><button className="secondary" onClick={() => run([a.id])}>Run agent</button></div>)}</div>
+            <h2>Agent activity</h2>
+            <div className="card">{d.runs.slice(0, 30).map(r => <div className="row" key={r.id}><Bot /><div className="grow"><b>{AGENTS.find(a => a.id === r.agentId)?.name}</b><small>{r.summary} · {new Date(r.createdAt).toLocaleString()}</small></div><span className="ok">Completed</span></div>)}</div>
+            <h2>Findings</h2>
+            <Findings findings={d.findings} />
+          </>}
+
+          {page === "day" && <>
+            {head("My Day", "Timetable, tasks, routines and reminders.")}
+            <div className="actions">{addButton("Add task", "task")}<button className="secondary" onClick={() => setPage("settings")}><Bell size={14} /> Reminder settings</button></div>
+            <div className="stats">{stat("Open", pending.length, "Tasks")}{stat("Completed", done.length, "Tasks")}{stat("Due today", pending.filter(t => t.due === today()).length, "Tasks")}</div>
+            <div className="card">{sorted.map(taskRow)}</div>
+            <h2>Daily routines & habits</h2>
+            {addButton("Add habit", "habit")}
+            <div className="card">{d.habits.map(h => <div className="row" key={h.id}>{habitBox(h)}<div className="grow"><b>{h.name}</b><small>{h.area}{h.time ? " · " + h.time : ""}</small></div>{actions("habit", h)}</div>)}</div>
+          </>}
+
+          {page === "health" && <>
+            {head("Health", "Health, diet, sleep, medication and skincare.")}
+            <div className="actions">{addButton("Health check-in", "checkin")}{addButton("Log meal", "meal")}{addButton("Medication", "med")}{addButton("Skincare note", "skincare")}</div>
+            <div className="grid">
+              {card("Health check-ins", <HeartPulse />, d.checkins, "checkin", x => `${x.date}: mood ${x.mood || "–"}/5 · energy ${x.energy || "–"}/5 · sleep ${x.sleepHours || "–"}h`)}
+              {card("Medication reminders", <Pill />, d.medications, "med", x => `${x.name} · ${x.time} · ${x.instruction || ""}`, x => <button className="secondary" onClick={() => update("medications", x.id, { takenAt: isToday(x.takenAt) ? null : new Date().toISOString() })}>{isToday(x.takenAt) ? "Taken today" : "Mark taken"}</button>)}
+              {card("Meals & nutrition", <Apple />, d.meals, "meal", x => `${x.name} · ${x.calories || "–"} kcal · ${x.date}`)}
+              <div className="card"><h3><Moon />Sleep</h3><p className="muted">{d.checkins.find(x => x.sleepHours) ? `Latest: ${d.checkins.find(x => x.sleepHours).sleepHours} hours` : "No sleep records yet"}</p></div>
+              {card("Skincare routine", <Activity />, d.journal.filter(x => x.category === "skincare"), "skincare", x => `${x.title} · ${x.note || ""}`)}
+            </div>
+            <p className="muted">Health insights are based on self-entered data. No diagnosis or medication changes are provided.</p>
+          </>}
+
+          {page === "finance" && <>
+            {head("Finance", "Budget, expenses, income and savings goals.")}
+            <div className="actions">{addButton("Add expense", "expense")}{addButton("Add income", "income")}{addButton("Monthly budget", "budget")}{addButton("Savings goal", "goal", { area: "Finance" })}</div>
+            <div className="stats">{stat("Income", "₹" + total(d.income), "Recorded")}{stat("Expenses", "₹" + total(d.expenses), "Recorded")}{stat("Balance", "₹" + (total(d.income) - total(d.expenses)), "Recorded")}</div>
+            <div className="grid">
+              {card("Income", null, d.income, "income", x => `${x.label} · ₹${x.amount} · ${x.date}`)}
+              {card("Expenses", null, d.expenses, "expense", x => `${x.label} · ₹${x.amount} · ${x.category || "Uncategorised"} · ${x.date}`)}
+              {card("Monthly budgets", null, d.budgets, "budget", x => `${x.category} · ₹${x.amount} · ${x.month || "Every month"}`)}
+              {card("Savings goals", null, d.goals.filter(x => x.area === "Finance"), "goal", goalText, progress)}
+            </div>
+          </>}
+
+          {page === "study" && <>
+            {head("Study & Career", "Assignments, learning roadmaps and professional goals.")}
+            <div className="actions">{addButton("Add assignment", "study")}{addButton("Add career goal", "goal", { area: "Career" })}</div>
+            <div className="grid">
+              {card("Assignments & learning", <GraduationCap />, d.study, "study", x => `${x.title} · ${x.type} · ${x.due} · ${x.done ? "Done" : "Pending"}`, x => <input type="checkbox" title="Done" checked={!!x.done} onChange={e => update("study", x.id, { done: e.target.checked, completedOn: e.target.checked ? today() : null })} />)}
+              {card("Career & skills", <BriefcaseBusiness />, d.goals.filter(x => ["Career", "Study"].includes(x.area)), "goal", goalText, progress)}
+            </div>
+          </>}
+
+          {page === "spiritual" && <>
+            {head("Spiritual Growth", "Bible, prayer and spiritual discipline.")}
+            <div className="verse"><small>KJV · PROVERBS 16:3</small><blockquote>“Commit thy works unto the LORD, and thy thoughts shall be established.”</blockquote></div>
+            <div className="actions">{addButton("Bible reading", "bible")}{addButton("Prayer note", "prayer")}{addButton("Private journal", "journal")}{addButton("Spiritual goal", "goal", { area: "Spiritual" })}</div>
+            <div className="grid">
+              {card("Bible reading log", <BookOpen />, d.bibleReadings, "bible", x => `${x.date} · ${x.passage} · ${x.reflection || ""}`)}
+              {card("Prayer notes", <BookOpen />, d.prayers, "prayer", x => `${x.title} · ${x.note || ""}`)}
+              {card("Private journal", <FileText />, d.journal.filter(x => !["skincare", "relationship"].includes(x.category)), "journal", x => `${x.title} · ${x.note || ""}`)}
+              {card("Spiritual goals", <BookOpen />, d.goals.filter(x => x.area === "Spiritual"), "goal", goalText, progress)}
+            </div>
+            <p className="muted">Encouragement without guilt when a planned habit is missed.</p>
+          </>}
+
+          {page === "personal" && <>
+            {head("Personal Life", "Relationships, mental wellness and digital balance.")}
+            <div className="actions">{addButton("Mood check-in", "checkin")}{addButton("Relationship reflection", "relationship")}{addButton("Personal goal", "goal")}{addButton("Digital habit", "habit", { area: "Digital" })}</div>
+            <div className="grid">
+              {card("Mental wellness", <Smile />, d.checkins, "checkin", x => `${x.date} · mood ${x.mood || "–"}/5 · ${x.note || ""}`)}
+              {card("Relationships", <Users />, d.journal.filter(x => x.category === "relationship"), "relationship", x => `${x.title} · ${x.note || ""}`)}
+              {card("Digital wellbeing", <Smartphone />, d.habits.filter(x => x.area === "Digital"), "habit", x => x.name, habitBox)}
+              {card("Personal goals", <Users />, d.goals.filter(x => ["Personal", "Relationships", "Health", "Digital"].includes(x.area)), "goal", goalText, progress)}
+            </div>
+          </>}
+
+          {page === "research" && <>
+            {head("Research & Documents", "Market analysis, watchlists and document intelligence.")}
+            <div className="actions">{addButton("Add watchlist item", "watch")}{addButton("Add document note", "document")}</div>
+            <div className="grid">
+              {card("Market research", <ChartNoAxesCombined />, d.watchlist, "watch", x => `${x.symbol} · ${x.note || ""}`)}
+              {card("Document notes", <Files />, d.documents, "document", x => `${x.name} · ${String(x.notes || "").slice(0, 200)}`)}
+            </div>
+            <p className="muted">Live market data, trading and full PDF/DOC extraction are not connected in this starter.</p>
+          </>}
+
+          {page === "reports" && <>
+            {head("Reports", "Daily, weekly and monthly progress snapshots.")}
+            <div className="grid">
+              <Report title="Daily report" rows={[`Tasks completed today: ${done.filter(x => doneOn(x) === today()).length}`, `Tasks open (incl. overdue): ${pending.filter(x => x.due <= today()).length}`, `Check-ins today: ${d.checkins.filter(x => x.date === today()).length}`, `Meals logged today: ${d.meals.filter(x => x.date === today()).length}`]} />
+              <Report title="Weekly report" rows={[`Tasks completed: ${done.filter(x => doneOn(x) >= weekStart()).length}`, `Study items completed: ${d.study.filter(x => x.done && (x.completedOn || x.due) >= weekStart()).length}`, `Health check-ins: ${d.checkins.filter(x => x.date >= weekStart() && x.date <= today()).length}`, `Spent: ₹${total(d.expenses.filter(x => x.date >= weekStart() && x.date <= today()))}`]} />
+              <Report title="Monthly report" rows={[`Income: ₹${total(d.income.filter(x => x.date?.startsWith(month)))}`, `Expenses: ₹${total(d.expenses.filter(x => x.date?.startsWith(month)))}`, `Tasks completed: ${done.filter(x => doneOn(x)?.startsWith(month)).length}`, `Goals: ${d.goals.length}`]} />
+            </div>
+            <h2>Agent insights</h2>
+            <Findings findings={d.findings} />
+          </>}
+
+          {page === "settings" && <>
+            {head("Settings & Privacy", "AI modes, permissions, backups and security.")}
+            <div className="card settings">
+              <Setting title="Online AI mode" detail="Sends what you type to your own AI server. Sign in first." value={d.settings.online} change={v => { if (v && !authToken) { setToast("Sign in first to enable online AI."); return; } settings({ online: v }); }} />
+              <div className="auth-panel">
+                <b>Account for Online AI</b>
+                <small>{authClient ? (authToken ? "Signed in" : "Sign in to enable online AI.") : "Sign-in is off: this build has no Supabase settings."}</small>
+                <input type="email" autoComplete="email" placeholder="Email address" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
+                <input type="password" autoComplete="current-password" placeholder="Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
+                <div className="actions">
+                  <button className="secondary" disabled={!authClient} onClick={async () => { const { error } = await authClient!.auth.signInWithPassword({ email: authEmail, password: authPassword }); setAuthStatus(error ? error.message : "Signed in."); }}>Sign in</button>
+                  <button className="secondary" disabled={!authClient} onClick={async () => { const { error } = await authClient!.auth.signUp({ email: authEmail, password: authPassword }); setAuthStatus(error ? error.message : "Sign-up sent. Check your email if confirmation is on."); }}>Create account</button>
+                  <button className="secondary" disabled={!authClient || !authToken} onClick={async () => { await authClient!.auth.signOut(); settings({ online: false }); setAuthStatus("Signed out."); }}>Sign out</button>
+                </div>
+                {authStatus && <small>{authStatus}</small>}
+              </div>
+              <Setting title="Share saved data with online AI" detail="Off: only your typed message is sent. On: also tasks, study, check-ins, medicines and monthly spend. Never journal or prayer notes." value={d.settings.shareSensitive} change={v => settings({ shareSensitive: v })} />
+              <Setting title="Notifications" detail="Task and medication reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
+              <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => settings({ name: e.target.value })} /></div>
+              <div className="row"><b>Appearance</b><select value={d.settings.theme} onChange={e => settings({ theme: e.target.value })}><option value="dark">Dark</option><option value="light">Light</option></select></div>
+              <div className="row">
+                <b>Backup & restore</b>
+                <button className="secondary" onClick={async () => { try { await backup(d); settings({ lastBackup: today() }); } catch (e) { setToast("Export not completed: " + (e instanceof Error ? e.message : e)); } }}><Download size={14} /> Export JSON</button>
+                <label className="secondary">Import JSON <input type="file" accept=".json,application/json" hidden onChange={async e => { const file = e.target.files?.[0]; e.target.value = ""; if (!file || !confirm("Replace all current data with this backup?")) return; try { setData(await restore(file)); setToast("Backup restored."); } catch (x) { setToast(String(x)); } }} /></label>
+              </div>
+              <div className="row"><b>Clear local data</b><button className="danger" onClick={() => { if (confirm("Delete all LIFE OS data? Export a backup first.")) { clearData(); setData(initial); } }}><Trash2 size={14} /> Clear data</button></div>
+            </div>
+            <p className="muted">Local storage and JSON backups are not encrypted. Keep backup files private.</p>
+          </>}
+        </section>
+      </main>
+      {formModal}
+      {toast && <div className="toast">{toast}<button onClick={() => setToast("")}>×</button></div>}
+    </div>
+  );
+}
+
+function Report({ title, rows }: { title: string; rows: string[] }) {
+  return <div className="card"><h3>{title}</h3>{rows.map(x => <div className="list-row" key={x}>{x}</div>)}</div>;
+}
+function Findings({ findings }: { findings: any[] }) {
+  return <div className="grid">{findings.map(f => <div className="card" key={f.id}><small>{AGENTS.find(a => a.id === f.agentId)?.name} · {f.priority}</small><h3>{f.title}</h3><p>{f.detail}</p></div>)}{!findings.length && <p className="muted">No findings. Run agents to review your records.</p>}</div>;
+}
+function Setting({ title, detail, value, change }: { title: string; detail: string; value: boolean; change: (v: boolean) => void }) {
+  return <div className="setting"><div><b>{title}</b><small>{detail}</small></div><input type="checkbox" checked={value} onChange={e => change(e.target.checked)} /></div>;
+}
