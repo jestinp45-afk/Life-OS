@@ -134,7 +134,9 @@ export default function App() {
   const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean } = {}) => {
     const msg = (preset ?? q).trim();
     if (!msg || busy) return;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg }].slice(-200) }));
+    const shared = d.settings.online ? sharedGroups(d, options.agent) : undefined;
+    let sentOnline = false;
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared }].slice(-200) }));
     if (!preset) setQ("");
     setPage("brain");
     setBusy(true);
@@ -145,12 +147,13 @@ export default function App() {
         const answer = await askOnline(d, authToken, msg, options);
         reply = answer.text;
         suggestions = answer.actions;
+        sentOnline = true;
       } else reply = brainReply(msg, d);
     } catch (e) {
       reply = `Online AI unavailable (${e instanceof Error ? e.message : e}). Offline answer:\n\n${brainReply(msg, d)}`;
     }
     const agentName = AGENTS.find(a => a.id === options.agent)?.name;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions }].slice(-200) }));
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: sentOnline ? shared : undefined }].slice(-200) }));
     setBusy(false);
   };
 
@@ -350,7 +353,7 @@ export default function App() {
           {page === "finance" && <>
             {head("Finance", "Budget, expenses, income and savings goals.")}
             <div className="actions">{addButton("Add expense", "expense")}{addButton("Add income", "income")}{addButton("Monthly budget", "budget")}{addButton("Savings goal", "goal", { area: "Finance" })}</div>
-            <div className="stats">{stat("Income", "₹" + total(d.income), "Recorded")}{stat("Expenses", "₹" + total(d.expenses), "Recorded")}{stat("Balance", "₹" + (total(d.income) - total(d.expenses)), "Recorded")}</div>
+            <div className="stats">{stat("Income", "₹" + total(d.income.filter(x => x.date?.startsWith(month))), "This month")}{stat("Expenses", "₹" + total(d.expenses.filter(x => x.date?.startsWith(month))), "This month")}{stat("Balance", "₹" + (total(d.income.filter(x => x.date?.startsWith(month))) - total(d.expenses.filter(x => x.date?.startsWith(month)))), "This month")}</div>
             <div className="grid">
               {card("Income", null, d.income, "income", x => `${x.label} · ₹${x.amount} · ${x.date}`)}
               {card("Expenses", null, d.expenses, "expense", x => `${x.label} · ₹${x.amount} · ${x.category || "Uncategorised"} · ${x.date}`)}
@@ -464,7 +467,7 @@ export default function App() {
               {d.memory.map(m => <div className="list-row" key={m.id}><span className="grow">{m.text}</span><button className="icon-btn" title="Forget" onClick={() => remove("memory", m.id)}><Trash2 size={13} /></button></div>)}
               {!d.memory.length && <p className="muted">Nothing yet.</p>}
             </div>
-            <p className="muted">Local storage and JSON backups are not encrypted. Keep backup files private.</p>
+            <p className="muted">Data and backups are encrypted with your passphrase. The app locks after a minute in the background.</p>
           </>}
         </section>
       </main>

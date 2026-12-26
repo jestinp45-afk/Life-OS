@@ -3,7 +3,7 @@ import {today} from "./dates";
 export const AGENTS:{id:AgentId;name:string;area:string;description:string}[]=[
 {id:"routine",name:"Routine & Planner",area:"Productivity",description:"Daily timetable, routines, task priorities, reminders and schedule adjustments."},
 {id:"health",name:"Health & Fitness",area:"Health",description:"Health habits, activity logs, check-ins and general wellness observations."},
-{id:"medication",name:"Medication Reminder",area:"Health",description:"Prescription-based medicine schedules, taken status and refill reminders."},
+{id:"medication",name:"Medication Reminder",area:"Health",description:"Prescription-based medicine schedules, and taken status."},
 {id:"diet",name:"Diet & Nutrition",area:"Health",description:"Meal diary, calorie estimates, hydration and nutrition goals."},
 {id:"sleep",name:"Sleep Intelligence",area:"Health",description:"Sleep duration, consistency and sleep habit pattern analysis."},
 {id:"wellness",name:"Mental Wellness",area:"Wellness",description:"Mood awareness, journaling, stress-management and healthy breaks."},

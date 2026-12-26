@@ -3,9 +3,11 @@ import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
 import { initial } from "./data";
 import { today } from "./dates";
+import { deriveKey, newSalt, openBox, seal, type Box } from "./crypto";
 import type { Data } from "./types";
 
 const KEY = "life-os-data-v1";
+const VAULT = "life-os-vault-v1";
 
 // Fills in missing lists and tidies values saved by the earlier version.
 export function normalize(raw: any): Data {
@@ -28,28 +30,63 @@ export function normalize(raw: any): Data {
   return d as Data;
 }
 
-export function load(): Data {
-  const text = localStorage.getItem(KEY);
-  if (!text) return initial;
-  try {
-    return normalize(JSON.parse(text));
-  } catch {
-    // Keep the unreadable copy instead of silently overwriting it.
-    localStorage.setItem(KEY + "-unreadable", text);
-    return initial;
+let cache: Data = initial;
+let key: CryptoKey | null = null;
+let salt = "";
+let queue: Promise<void> = Promise.resolve();
+
+export const hasVault = () => !!localStorage.getItem(VAULT);
+
+// Opens the vault, or creates it and moves any old unencrypted data into it.
+export async function unlock(pass: string) {
+  const stored = localStorage.getItem(VAULT);
+  if (stored) {
+    const box = JSON.parse(stored) as Box;
+    const k = await deriveKey(pass, box.salt);
+    cache = normalize(JSON.parse(await openBox(box, k)));
+    key = k; salt = box.salt;
+  } else {
+    const old = localStorage.getItem(KEY);
+    const data = old ? normalize(JSON.parse(old)) : initial;
+    const s = newSalt();
+    const k = await deriveKey(pass, s);
+    localStorage.setItem(VAULT, JSON.stringify(await seal(JSON.stringify(data), k, s)));
+    cache = data; key = k; salt = s;
   }
+  // The plain copies are removed only after the encrypted one is safely written or opened.
+  localStorage.removeItem(KEY);
+  localStorage.removeItem(KEY + "-unreadable");
 }
+
+export const load = () => cache;
 
 export function save(d: Data) {
-  try { localStorage.setItem(KEY, JSON.stringify(d)); }
-  catch (e) { console.error("LIFE OS local save failed", e); }
+  cache = d;
+  const k = key, s = salt;
+  if (!k) return;
+  queue = queue.then(async () => {
+    try {
+      const box = await seal(JSON.stringify(d), k, s);
+      if (key !== k) return;
+      localStorage.setItem(VAULT, JSON.stringify(box));
+      window.dispatchEvent(new CustomEvent("lifeos-save", { detail: true }));
+    } catch (e) {
+      console.error("LIFE OS local save failed", e);
+      window.dispatchEvent(new CustomEvent("lifeos-save", { detail: false }));
+    }
+  });
 }
 
-export const clearData = () => localStorage.removeItem(KEY);
+export function clearData() {
+  key = null;
+  localStorage.clear();
+  window.location.reload();
+}
 
 export async function backup(d: Data) {
   const name = `life-os-backup-${today()}.json`;
-  const json = JSON.stringify(d, null, 2);
+  if (!key) throw Error("Unlock the app first");
+  const json = JSON.stringify(await seal(JSON.stringify(d), key, salt));
   if (Capacitor.isNativePlatform()) {
     // Android's WebView ignores download links, so write a file and open the share sheet.
     const { uri } = await Filesystem.writeFile({ path: name, data: json, directory: Directory.Cache, encoding: Encoding.UTF8 });
@@ -65,7 +102,15 @@ export async function backup(d: Data) {
 }
 
 export async function restore(f: File): Promise<Data> {
-  const d = JSON.parse(await f.text());
+  let d = JSON.parse(await f.text());
+  if (d?.v === 1 && d.data) {
+    let k = d.salt === salt ? key : null;
+    if (!k) k = await deriveKey(window.prompt("Passphrase used for this backup") || "", d.salt);
+    d = JSON.parse(await openBox(d as Box, k));
+  }
   if (!d || typeof d !== "object" || !Array.isArray(d.tasks)) throw Error("Invalid LIFE OS backup");
-  return normalize(d);
+  const data = normalize(d);
+  // A restored file never switches online AI on by itself.
+  data.settings.online = false;
+  return data;
 }

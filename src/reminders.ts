@@ -31,7 +31,7 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
     if (t.done || !t.remind) continue;
     const due = toDateTime(t.due, t.time);
     if (!due) continue;
-    const base = { title: "LIFE OS reminder", body: t.title };
+    const base = { title: "LIFE OS reminder", body: "A task is due. Open the app to see it." };
     const step = t.repeat === "Daily" ? 1 : t.repeat === "Weekly" ? 7 : 0;
     if (!step) {
       if (due > now) out.push({ ...base, id: reminderId("task:" + t.id), schedule: { at: due, allowWhileIdle: true } });
@@ -56,8 +56,8 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
     if (!at) continue;
     out.push({
       id: reminderId("med:" + m.id),
-      title: m.name || "Medication",
-      body: m.instruction || "Follow your prescribed instructions.",
+      title: "LIFE OS reminder",
+      body: "A scheduled reminder. Open the app to see it.",
       schedule: { on: { hour: at.getHours(), minute: at.getMinutes() }, allowWhileIdle: true },
     });
   }
