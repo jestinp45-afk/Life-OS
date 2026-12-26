@@ -9,9 +9,10 @@ import { authClient } from "./auth";
 import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
+import Coach from "./Coach";
 import type { Data, AgentId, Task, Action, Profile } from "./types";
 
-const icons: any = { home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
+const icons: any = { today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
 const uid = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const total = (rows: any[]) => rows.reduce((s, x) => s + Number(x.amount || 0), 0);
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
@@ -280,6 +281,8 @@ export default function App() {
             <div className="between"><h2>Agent intelligence</h2><button className="link" onClick={() => setPage("agents")}>View all →</button></div>
             <div className="grid">{AGENTS.slice(0, 4).map(a => <div className="card" key={a.id}><b>{a.name}</b><small>{a.area}</small><p>{a.description}</p><button className="secondary" onClick={() => run([a.id])}>Run agent</button></div>)}</div>
           </>}
+
+          {page === "today" && <Coach d={d} setData={setData} />}
 
           {page === "brain" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
