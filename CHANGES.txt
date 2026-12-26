@@ -1,19 +1,18 @@
-Copy into the repository root. Your workflow file is not touched.
+Includes the previous update. Copy into the repository root; your workflow is not touched.
 
-NEW in this step:
-  src/More.tsx
-
-REPLACE or add the rest (package.json now includes the voice plugin):
-  src/crypto.ts
-  src/storage.ts
-  src/Lock.tsx
-  src/main.tsx
-  src/auth.ts
-  src/agents/online.ts
+ADD:
+  src/util.ts
+  src/forms.ts
+  src/parts.tsx
+  tests/core.test.ts
+REPLACE:
   src/App.tsx
-  src/data.ts
-  src/reminders.ts
-  Cloudflare-worker/index.js
-  src/types.ts
+  src/agents/engine.ts
+  src/More.tsx
   src/Coach.tsx
+  src/types.ts
+  src/reminders.ts
+  src/agents/online.ts
+  Cloudflare-worker/index.js
+  Cloudflare-worker/wrangler.toml
   package.json
