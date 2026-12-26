@@ -33,14 +33,13 @@ npm run build
 4. Download the `life-os-debug-apk` artifact.
 
 ## AI modes
-Offline mode uses fixed rules (`src/agents/engine.ts`), not a language model. Online mode calls the Cloudflare Worker, which forwards to an OpenAI-compatible chat completions endpoint.
+Offline mode uses fixed rules, not a language model.
 
-To enable online mode:
-1. Create a Supabase project. Create your own account, then turn off new sign-ups.
-2. Fill in `Cloudflare-worker/wrangler.toml`, add the `AI_PROVIDER_KEY` secret and deploy the Worker.
-3. In GitHub, add the variables `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` and `VITE_AI_WORKER_URL`, then rebuild.
+Online mode calls your Cloudflare Worker, which forwards to an AI provider with an OpenAI-compatible chat completions endpoint. The app sends your message, the last few chat messages, My Style, saved memories and only the data categories you switch on. It works out patterns on the phone (`src/patterns.ts`). The model is not trained on your data by this app; it reads that summary with each request. Suggested tasks and memories are saved only when you approve them.
 
-Never put provider API keys in app code or GitHub variables.
+Journal entries, prayer notes and relationship reflections are never attached. Anything you type in chat is sent.
+
+See `docs_AI_SETUP.md`.
 
 ## Signing key
 Add the GitHub Actions **secret** `DEBUG_KEYSTORE_BASE64` so that each new APK can update the installed app. Keep it private and do not commit it. This is a debug build; a store release needs a proper release key.
@@ -52,4 +51,4 @@ Add the GitHub Actions **secret** `DEBUG_KEYSTORE_BASE64` so that each new APK c
 - Health and wellness features do not diagnose. Finance tools do not move money or trade.
 
 ## Project structure
-`src/App.tsx` screens; `src/agents/` offline rules and online client; `src/reminders.ts` notifications; `src/tasks.ts` repeating tasks; `src/storage.ts` data and backup; `Cloudflare-worker/` server; `supabase/` optional schema (not used by the app yet); `.github/workflows/main.yml` APK build.
+`src/App.tsx` screens; `src/agents/` offline rules and online client; `src/patterns.ts` pattern analysis; `src/reminders.ts` notifications; `src/tasks.ts` repeating tasks; `src/storage.ts` data and backup; `Cloudflare-worker/` server; `supabase/` optional schema (not used by the app yet); `.github/workflows/main.yml` APK build.

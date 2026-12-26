@@ -2,7 +2,8 @@
 
 ## Implemented
 - 11 main screens and 16 rule-based offline agents with prioritised findings.
-- Central Brain chat with offline rule-based answers and an optional online mode.
+- Central Brain chat with offline rule-based answers and an optional online mode for the Brain and each agent.
+- On-device pattern analysis, My Style profile, saved memories, per-category sharing and approve-first AI suggestions.
 - Add, edit and delete for entries; repeating tasks; daily habits; goal progress; study completion.
 - Task and medication reminders in the Android app, rebuilt whenever they change.
 - JSON backup (Android share sheet) and restore.
