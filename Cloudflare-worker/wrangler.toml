@@ -1,4 +1,4 @@
-name = "life-os-ai-gateway"
+name = "life-os"
 main = "index.js"
 compatibility_date = "2025-01-01"
 
