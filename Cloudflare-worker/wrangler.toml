@@ -15,3 +15,11 @@ AI_MODEL_DEEP = ""     # optional stronger model for pattern analysis
 # AI_PROVIDER_KEY
 # SUPABASE_JWT_SECRET   (older HS256 Supabase projects only)
 # Optional: bind a KV namespace named RATE_LIMIT_KV for rate limiting.
+
+[[durable_objects.bindings]]
+name = "LIMITER"
+class_name = "Limiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Limiter"]

@@ -84,7 +84,21 @@ async function verifyJwt(token, env) {
   }
 }
 
+// Durable Object: one counter per user, so simultaneous requests cannot slip past.
+export class Limiter {
+  constructor(state) { this.state = state; }
+  async fetch() {
+    const minute = Math.floor(Date.now() / 60000);
+    const saved = await this.state.storage.get("v");
+    const count = saved?.minute === minute ? saved.count : 0;
+    if (count >= 30) return new Response("no", { status: 429 });
+    await this.state.storage.put("v", { minute, count: count + 1 });
+    return new Response("ok");
+  }
+}
+
 async function withinLimit(user, env) {
+  if (env.LIMITER) return (await env.LIMITER.get(env.LIMITER.idFromName(user)).fetch("https://limit/")).ok;
   if (!env.RATE_LIMIT_KV) return true;
   const key = `chat:${user}:${Math.floor(Date.now() / 60000)}`;
   const count = Number((await env.RATE_LIMIT_KV.get(key)) || 0);
