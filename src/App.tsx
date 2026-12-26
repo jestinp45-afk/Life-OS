@@ -10,6 +10,7 @@ import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
 import Coach from "./Coach";
+import { extract } from "./extract";
 import { FORMS, defaults, type Kind, type ListKey } from "./forms";
 import { Findings, Report, Setting } from "./parts";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
@@ -20,9 +21,20 @@ import type { Data, AgentId, Task, Action, Profile } from "./types";
 const icons: any = { more: Wallet, today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
 
+const HUBS: [string, string, AgentId[]][] = [
+  ["work", "Productivity & Education", ["routine", "study", "career"]],
+  ["health", "Health & Wellness", ["health", "medication", "diet", "sleep", "wellness", "skincare"]],
+  ["lifestyle", "Daily Lifestyle", ["activity"]],
+  ["personal", "Personal Management", ["finance", "relationships", "spiritual", "digital"]],
+  ["intel", "Intelligence & Protection", ["market", "documents", "privacy"]],
+];
+
 export default function App() {
+  const [tab, setTab] = useState("chat");
+  const [agent, setAgent] = useState<AgentId>("routine");
+  const hub = HUBS.find(h => h[2].includes(agent))?.[0] ?? "work";
   const [d, setData] = useState<Data>(load);
-  const [page, setPage] = useState("home");
+  const [page, setPage] = useState("brain");
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [authToken, setAuthToken] = useState("");
@@ -106,6 +118,7 @@ export default function App() {
     setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared }].slice(-200) }));
     if (!preset) setQ("");
     setPage("brain");
+    setTab("chat");
     setBusy(true);
     let reply = "";
     let suggestions: Action[] = [];
@@ -115,7 +128,10 @@ export default function App() {
         reply = answer.text;
         suggestions = answer.actions;
         sentOnline = true;
-      } else reply = brainReply(msg, d);
+      } else {
+        suggestions = extract(msg);
+        reply = suggestions.length ? "I picked out these details. Add the correct ones and the agent will report back." : brainReply(msg, d);
+      }
     } catch (e) {
       reply = `Online AI unavailable (${e instanceof Error ? e.message : e}). Offline answer:\n\n${brainReply(msg, d)}`;
     }
@@ -131,6 +147,12 @@ export default function App() {
     const chats = a.chats.map(c => c.id === chatId ? { ...c, actions: c.actions.map((x: Action) => x.id === action.id ? { ...x, status: approve ? "added" : "skipped" } : x) } : c);
     if (!approve) return { ...a, chats };
     if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text }, ...a.memory] };
+    if (action.type === "record") {
+      const next = { ...a, chats, [action.list]: [{ id: uid(), ...action.data }, ...a[action.list]] };
+      const found = runAll(next, [action.agent]).flatMap(r => r.findings).map(f => `${f.title}: ${f.detail}`).join("\n");
+      const name = AGENTS.find(x => x.id === action.agent)?.name;
+      return { ...next, chats: [...chats, { id: uid(), role: "assistant", agent: name, content: `Saved. ${found || "Nothing needs attention."}` }].slice(-200) };
+    }
     const { title, due, time, priority, repeat } = action;
     return { ...a, chats, tasks: [{ id: uid(), title, due, time, priority, repeat, area: "Personal", done: false, remind: true }, ...a.tasks] };
   });
@@ -238,21 +260,10 @@ export default function App() {
       <main>
         <header><b>{NAV.find(x => x[0] === page)?.[1]}</b><span>{new Date().toLocaleDateString()}</span></header>
         <section>
-          {page === "home" && <>
-            {head(`Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}${d.settings.name ? ", " + d.settings.name : ""}.`, "Your life, connected. Review priorities and progress in one place.")}
-            <div className="hero"><small>YOUR PERSONAL COORDINATOR</small><h2>One brain. Sixteen specialists.</h2><p>Plan your day, support your wellbeing and coordinate goals — while you stay in control.</p><button onClick={() => setPage("brain")}>Talk to Central Brain →</button></div>
-            <div className="stats">{stat("Open tasks", pending.length, `${done.length} completed`)}{stat("Study items", d.study.filter(x => !x.done).length, "Pending")}{stat("Monthly expenses", "₹" + total(d.expenses.filter(x => x.date?.startsWith(month))), "Recorded")}{stat("AI agents", "16", `${d.runs.length} recent runs`)}</div>
-            <div className="between"><h2>Today's priorities</h2>{addButton("Add task", "task")}</div>
-            <div className="card">{sorted.filter(t => !t.done && t.due <= today()).map(taskRow)}{!pending.some(t => t.due <= today()) && <p className="muted">Nothing due today.</p>}</div>
-            <div className="between"><h2>Agent intelligence</h2><button className="link" onClick={() => setPage("agents")}>View all →</button></div>
-            <div className="grid">{AGENTS.slice(0, 4).map(a => <div className="card" key={a.id}><b>{a.name}</b><small>{a.area}</small><p>{a.description}</p><button className="secondary" onClick={() => run([a.id])}>Run agent</button></div>)}</div>
-          </>}
+          {page === "brain" && <div className="filters">{[["today", "Today"], ["chat", "Chat"], ["reports", "Reports"]].map(([id, name]) => <button key={id} className={tab === id ? "chosen" : ""} onClick={() => setTab(id)}>{name}</button>)}</div>}
+          {page === "brain" && tab === "today" && <Coach d={d} setData={setData} />}
 
-          {page === "today" && <Coach d={d} setData={setData} />}
-
-          {page === "more" && <More d={d} setData={setData} />}
-
-          {page === "brain" && <>
+          {page === "brain" && tab === "chat" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
             <div className="brain card">
               <div className="between"><b><BrainCircuit /> Central Brain</b><span>{d.settings.online ? "Online AI" : "Offline rules"}</span></div>
@@ -271,7 +282,7 @@ export default function App() {
                     {m.role === "assistant" && <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: "en-US" }).catch(() => setToast("Voice is not available."))}>Listen</button>}
                     {(m.actions || []).map((a: Action) => (
                       <div className="suggestion" key={a.id}>
-                        <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : `Remember: ${a.text}`}</span>
+                        <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : a.type === "record" ? a.label : `Remember: ${a.text}`}</span>
                         {a.status ? <em>{a.status === "added" ? "Added" : "Skipped"}</em> : <>
                           <button className="primary" onClick={() => decide(m.id, a, true)}>Add</button>
                           <button className="secondary" onClick={() => decide(m.id, a, false)}>Skip</button>
@@ -290,16 +301,12 @@ export default function App() {
           </>}
 
           {page === "agents" && <>
-            {head("AI Agents", "All 16 specialised agents, individual activity and findings.")}
-            <div className="between"><div className="filters">{["All", "Productivity", "Health", "Wellness", "Finance", "Learning", "Personal", "Research", "System"].map(x => <button key={x} className={filter === x ? "chosen" : ""} onClick={() => setFilter(x)}>{x}</button>)}</div><button className="primary" onClick={() => run()}><Play size={14} /> Run all</button></div>
-            <div className="grid">{AGENTS.filter(a => filter === "All" || a.area === filter).map(a => <div className="card" key={a.id}><div className="between"><span className="agent-icon"><Bot /></span><small>{d.runs.filter(r => r.agentId === a.id).length} runs</small></div><small>{a.area}</small><h3>{a.name}</h3><p>{a.description}</p><div className="actions"><button className="secondary" onClick={() => run([a.id])}>Run agent</button>{d.settings.online && <button className="primary" disabled={busy} onClick={() => send(`As my ${a.name} agent, review my records and give your top advice.`, { agent: a.id })}>Ask AI</button>}</div></div>)}</div>
-            <h2>Agent activity</h2>
-            <div className="card">{d.runs.slice(0, 30).map(r => <div className="row" key={r.id}><Bot /><div className="grow"><b>{AGENTS.find(a => a.id === r.agentId)?.name}</b><small>{r.summary} · {new Date(r.createdAt).toLocaleString()}</small></div><span className="ok">Completed</span></div>)}</div>
-            <h2>Findings</h2>
-            <Findings findings={d.findings} />
+            <div className="filters">{AGENTS.map(a => <button key={a.id} className={agent === a.id ? "chosen" : ""} onClick={() => setAgent(a.id)}>{a.name}</button>)}</div>
+            {AGENTS.filter(a => a.id === agent).map(a => <div className="card" key={a.id}><h3>{a.name}</h3><p>{a.description}</p><div className="actions"><button className="secondary" onClick={() => run([a.id])}>Run agent</button>{d.settings.online && <button className="primary" disabled={busy} onClick={() => send(`As my ${a.name} agent, review my records and give your top advice.`, { agent: a.id })}>Ask AI</button>}</div></div>)}
+            <Findings findings={d.findings.filter(x => x.agentId === agent)} />
           </>}
 
-          {page === "day" && <>
+          {page === "agents" && hub === "work" && <>
             {head("My Day", "Timetable, tasks, routines and reminders.")}
             <div className="actions">{addButton("Add task", "task")}<button className="secondary" onClick={() => setPage("settings")}><Bell size={14} /> Reminder settings</button></div>
             <div className="stats">{stat("Open", pending.length, "Tasks")}{stat("Completed", done.length, "Tasks")}{stat("Due today", pending.filter(t => t.due === today()).length, "Tasks")}</div>
@@ -309,7 +316,7 @@ export default function App() {
             <div className="card">{d.habits.map(h => <div className="row" key={h.id}>{habitBox(h)}<div className="grow"><b>{h.name}</b><small>{h.area}{h.time ? " · " + h.time : ""}</small></div>{actions("habit", h)}</div>)}</div>
           </>}
 
-          {page === "health" && <>
+          {page === "agents" && hub === "health" && <>
             {head("Health", "Health, diet, sleep, medication and skincare.")}
             <div className="actions">{addButton("Health check-in", "checkin")}{addButton("Log meal", "meal")}{addButton("Medication", "med")}{addButton("Skincare note", "skincare")}</div>
             <div className="grid">
@@ -322,7 +329,7 @@ export default function App() {
             <p className="muted">Health insights are based on self-entered data. No diagnosis or medication changes are provided.</p>
           </>}
 
-          {page === "finance" && <>
+          {page === "agents" && hub === "personal" && <>
             {head("Finance", "Budget, expenses, income and savings goals.")}
             <div className="actions">{addButton("Add expense", "expense")}{addButton("Add income", "income")}{addButton("Monthly budget", "budget")}{addButton("Savings goal", "goal", { area: "Finance" })}</div>
             <div className="stats">{stat("Income", "₹" + total(d.income.filter(x => x.date?.startsWith(month))), "This month")}{stat("Expenses", "₹" + total(d.expenses.filter(x => x.date?.startsWith(month))), "This month")}{stat("Balance", "₹" + (total(d.income.filter(x => x.date?.startsWith(month))) - total(d.expenses.filter(x => x.date?.startsWith(month)))), "This month")}</div>
@@ -334,7 +341,7 @@ export default function App() {
             </div>
           </>}
 
-          {page === "study" && <>
+          {page === "agents" && hub === "work" && <>
             {head("Study & Career", "Assignments, learning roadmaps and professional goals.")}
             <div className="actions">{addButton("Add assignment", "study")}{addButton("Add career goal", "goal", { area: "Career" })}</div>
             <div className="grid">
@@ -343,7 +350,7 @@ export default function App() {
             </div>
           </>}
 
-          {page === "spiritual" && <>
+          {page === "agents" && hub === "personal" && <>
             {head("Spiritual Growth", "Bible, prayer and spiritual discipline.")}
             <div className="verse"><small>KJV · PROVERBS 16:3</small><blockquote>“Commit thy works unto the LORD, and thy thoughts shall be established.”</blockquote></div>
             <div className="actions">{addButton("Bible reading", "bible")}{addButton("Prayer note", "prayer")}{addButton("Private journal", "journal")}{addButton("Spiritual goal", "goal", { area: "Spiritual" })}</div>
@@ -356,7 +363,7 @@ export default function App() {
             <p className="muted">Encouragement without guilt when a planned habit is missed.</p>
           </>}
 
-          {page === "personal" && <>
+          {page === "agents" && hub === "personal" && <>
             {head("Personal Life", "Relationships, mental wellness and digital balance.")}
             <div className="actions">{addButton("Mood check-in", "checkin")}{addButton("Relationship reflection", "relationship")}{addButton("Personal goal", "goal")}{addButton("Digital habit", "habit", { area: "Digital" })}</div>
             <div className="grid">
@@ -367,7 +374,7 @@ export default function App() {
             </div>
           </>}
 
-          {page === "research" && <>
+          {page === "agents" && hub === "intel" && <>
             {head("Research & Documents", "Market analysis, watchlists and document intelligence.")}
             <div className="actions">{addButton("Add watchlist item", "watch")}{addButton("Add document note", "document")}</div>
             <div className="grid">
@@ -377,7 +384,7 @@ export default function App() {
             <p className="muted">Live market data, trading and full PDF/DOC extraction are not connected in this starter.</p>
           </>}
 
-          {page === "reports" && <>
+          {page === "brain" && tab === "reports" && <>
             {head("Reports", "Daily, weekly and monthly progress snapshots.")}
             <div className="grid">
               <Report title="Daily report" rows={[`Tasks completed today: ${done.filter(x => doneOn(x) === today()).length}`, `Tasks open (incl. overdue): ${pending.filter(x => x.due <= today()).length}`, `Check-ins today: ${d.checkins.filter(x => x.date === today()).length}`, `Meals logged today: ${d.meals.filter(x => x.date === today()).length}`]} />
@@ -386,9 +393,9 @@ export default function App() {
             </div>
             <h2>Your patterns</h2>
             <div className="card">{patterns.length ? patterns.map(p => <div className="list-row" key={p.title + p.detail}><span className="grow"><b>{p.title}:</b> {p.detail}</span></div>) : <p className="muted">Not enough history yet. Patterns appear after a week or two of logging.</p>}</div>
-            <h2>Agent insights</h2>
-            <Findings findings={d.findings} />
           </>}
+
+          {page === "agents" && ["work", "health", "personal"].includes(hub) && <More d={d} setData={setData} show={hub} />}
 
           {page === "settings" && <>
             {head("Settings & Privacy", "AI modes, permissions, backups and security.")}

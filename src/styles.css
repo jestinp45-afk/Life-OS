@@ -7,3 +7,5 @@
 .row>.grow{min-width:0;overflow-wrap:anywhere}
 .suggestion{display:flex;flex-wrap:wrap;align-items:center;gap:6px;border-top:1px solid var(--border);padding-top:8px;margin-top:8px;font-size:11px}.suggestion span{flex:1;min-width:150px}
 .settings form input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:9px;color:inherit}
+
+.filters{margin-bottom:14px}@media(max-width:700px){.app nav button{flex:1}}

@@ -3,12 +3,17 @@ import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { byPriority, runAll } from "./agents/engine";
 import { addDays, today, toDateTime } from "./dates";
+import { toggleTask } from "./tasks";
 import { uid } from "./util";
 import type { Data } from "./types";
 
 type Act = { title: string; min: number; energy: number; steps: string };
 const ACTS: Act[] = [
   { title: "Study session", min: 25, energy: 2, steps: "Pick one topic. Put the phone away. Study. Write 3 things you learned." },
+  { title: "Breathing", min: 5, energy: 1, steps: "Sit comfortably. Breathe in for 4, out for 6. Repeat gently." },
+  { title: "Meditation", min: 10, energy: 1, steps: "Sit still. Notice your breath. When your mind wanders, return to it." },
+  { title: "Stretching and mobility", min: 10, energy: 1, steps: "Neck, shoulders, hips and legs. Move slowly and stop if it hurts." },
+  { title: "Light exercise", min: 15, energy: 2, steps: "Warm up. Do squats, wall push-ups and marching. Cool down." },
   { title: "Short walk", min: 10, energy: 1, steps: "Drink water. Walk at an easy pace. Stretch." },
   { title: "Evening wind-down", min: 15, energy: 1, steps: "Dim lights. Put screens away. Prepare for tomorrow. Breathe slowly." },
   { title: "Vocabulary practice", min: 5, energy: 1, steps: "Read today's word. Say it aloud. Use it in two sentences." },
@@ -116,7 +121,7 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
         <button className="secondary" onClick={() => TextToSpeech.speak({ text: (due.length ? "Your tasks: " + due.slice(0, low ? 3 : 8).map(t => t.title).join(". ") : "No tasks due.") + ". " + sky, lang: "en-US" }).catch(() => alert("Voice is not available on this phone."))}>Read aloud</button>
         <button className="secondary" onClick={() => TextToSpeech.stop().catch(() => {})}>Stop</button>
       </div>
-      {due.slice(0, low ? 3 : 8).map(t => <div className="list-row" key={t.id}>{t.priority} · {t.title} · {t.due < today() ? "overdue" : t.time}</div>)}
+      {due.slice(0, low ? 3 : 8).map(t => <div className="list-row" key={t.id}><input type="checkbox" checked={t.done} onChange={() => setData(a => ({ ...a, tasks: toggleTask(a.tasks, t.id, true, uid()) }))} /> {t.priority} · {t.title} · {t.due < today() ? "overdue" : t.time}</div>)}
       {!due.length && <p className="muted">No tasks due.</p>}
       {!low && findings.slice(0, 5).map(f => <div className="list-row" key={f.id}>{f.title}: {f.detail}</div>)}
       {sky && <p>{sky}</p>}
@@ -151,7 +156,7 @@ export default function Coach({ d, setData }: { d: Data; setData: Dispatch<SetSt
         const weeks = end ? Math.max(1, Math.ceil((end.getTime() - now) / 604800000)) : 8;
         return <div className="list-row" key={g.id}>{g.title}: about {Math.ceil((100 - Number(g.progress || 0)) / weeks)}% per week for {weeks} week(s){g.target && g.target < today() ? " (past target, choose a new date)" : ""} <button className="secondary" onClick={() => addTask(`One step: ${g.title}`)}>Add today's step</button></div>;
       })}
-      {!d.goals.length && <p className="muted">Add a goal in Study & Career first.</p>}
+      {!d.goals.length && <p className="muted">Add a goal under Agents, Study & Career first.</p>}
       <p>International career step: {ROADMAP[Math.floor(day / 7) % ROADMAP.length]}</p>
       <button className="secondary" onClick={() => addTask(ROADMAP[Math.floor(day / 7) % ROADMAP.length])}>Add as task</button>
     </div>
