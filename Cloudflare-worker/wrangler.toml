@@ -1,0 +1,12 @@
+name = "life-os-ai-gateway"
+main = "index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://your-app.example"
+
+# Add secrets with `wrangler secret put`:
+# SUPABASE_JWT_SECRET
+# AI_PROVIDER_URL
+# AI_PROVIDER_KEY
+# Bind a KV namespace named RATE_LIMIT_KV for distributed rate limiting.
