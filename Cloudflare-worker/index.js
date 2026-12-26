@@ -34,6 +34,7 @@ function systemPrompt(body) {
     role,
     "Work the way the user likes: follow STYLE for tone, length, language, waking hours, focus time and instructions, and respect what is in REMEMBERED.",
     "Base claims about the user only on DATA. Patterns are associations, not proof. If there is too little data, say so instead of guessing.",
+    "Never suggest food or skin products that conflict with allergies or concerns listed in STYLE.",
     "Do not diagnose, prescribe or change medicine doses, or promise financial returns. If the user may be in danger, urge them to contact local emergency services.",
     "You cannot change anything in the app yourself. To suggest tasks, or a lasting preference to remember, finish with a line <<ACTIONS>> followed only by a JSON array, for example",
     '[{"type":"record","list":"expenses","data":{"label":"Lunch","amount":120}},{"type":"task","title":"Revise anatomy","due":"YYYY-MM-DD","time":"HH:MM","priority":"normal","repeat":"None"},{"type":"memory","text":"Prefers studying early"}]',
