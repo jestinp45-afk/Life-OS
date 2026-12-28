@@ -48,3 +48,16 @@ Phase 6 — Central Brain Orchestration
 - Added seven-day, cross-domain prioritised review combining Phase 4 signals and Phase 5 specialist proposals.
 - Central Brain remains the sole coordinator; specialists remain bounded read-only advisors.
 - Added selected/deferred commitments, conflict summaries, approval metadata, offline and online integration, and governance tests.
+
+
+Phases 7–10 — Public Integrations, Long-term Memory, Adaptive Learning & Voice (1.7.0)
+- Added public Open-Meteo weather lookup with explicit location permission, timeout and response validation. Coordinates are not persisted.
+- Removed Google Calendar/Gmail/Tasks OAuth, Google identity script loading, token storage, connection UI and build-time OAuth configuration. No Google account authentication is requested.
+- Removed the frontend Supabase account sign-in client and sign-in/sign-up UI. Online AI is forced off for existing and new local vault data; the separately protected Cloudflare Worker is not exposed as an unauthenticated endpoint.
+- Added removal of legacy encrypted Google OAuth token data when an existing vault is unlocked.
+- Extended local Central Brain retrieval for user-requested saved memories, including private memories that remain on-device.
+- Integrated transparent adaptive observations into local planning responses using only explicit feedback and recorded task completion.
+- Added preferred-language mapping for speech recognition and text-to-speech, including English (India), Malayalam, Hindi and Tamil.
+- Added regression coverage for memory privacy/defaults, local memory retrieval, adaptive observations and speech-language selection.
+- Preserved the existing Central Brain, all 17 agents, local encrypted vault, tasks, reports, reminders, backup/restore and existing app sections.
+- Limitations: private account integrations, cross-device memory sync, ML model training and always-on voice are not part of this release.

@@ -13,7 +13,7 @@ A local-first personal life management app built with React, TypeScript, Vite an
 - Personal Life: mental wellness check-ins, relationship reflections and digital wellbeing habits.
 - Research & Documents: market watchlist and document notes.
 - Reports: daily, weekly and monthly snapshots.
-- Settings & Privacy: AI mode, data-sharing consent, notifications preference, theme, profile, JSON backup/restore and clear-data controls.
+- Settings & Privacy: local memory, adaptive recommendations, public weather lookup, voice preferences, notifications, theme, encrypted backup/restore and clear-data controls.
 
 ## 17 agents
 Routine & Planner; Health & Fitness; Medication Reminder; Diet & Nutrition; Sleep Intelligence; Mental Wellness; Finance & Budget; Study & Assignments; Career & Skills; Spiritual Growth; Relationships; Skin Care; Market Research; Digital Wellbeing & Social; Document Intelligence; Privacy & Security Guardian.
@@ -32,26 +32,25 @@ npm run build
 3. Open **Actions → Build LIFE OS Android APK → Run workflow**.
 4. Download the `life-os-debug-apk` artifact.
 
-## AI modes
-Offline mode uses fixed rules, not a language model.
+## AI modes and privacy
 
-Online mode calls your Cloudflare Worker, which forwards to an AI provider with an OpenAI-compatible chat completions endpoint. The app sends your message, the last few chat messages, My Style, saved memories and only the data categories you switch on. It works out patterns on the phone (`src/patterns.ts`). The model is not trained on your data by this app; it reads that summary with each request. Suggested tasks and memories are saved only when you approve them.
+The current build uses the on-device Central Brain and deterministic specialist-agent rules. Online AI and account authentication are intentionally disabled. No Google sign-in, Google OAuth, Supabase email/password sign-in or private account connector is included. The optional Cloudflare Worker remains protected and is not called by this no-auth frontend.
 
-Journal entries, prayer notes and relationship reflections are never attached. Anything you type in chat is sent.
+The local vault is encrypted with the passphrase you create on first launch. Exports are encrypted backups. The vault passphrase is local data protection, not an online account login. Saved memories are local; private memories are not sent to an AI service.
 
-See `docs_AI_SETUP.md`.
+See `docs_AI_SETUP.md` for the current online-AI status and `docs_PHASE_7_10_IMPLEMENTATION.md` for the Phase 7–10 scope and limitations.
 
 ## Signing key
 The GitHub Actions workflow can build a first-install debug APK without extra secrets. To make later APK builds update an already-installed build, add the GitHub Actions secret `DEBUG_KEYSTORE_BASE64` containing a stable Android debug keystore encoded as base64. Keep it private and do not commit it. This is a debug build; a store release needs a proper release key.
 
 ## Limits
-- Data is stored unencrypted on the device; exported backups are unencrypted.
+- Data and exported backups are encrypted with the local vault passphrase. If you forget it, there is no server-side recovery.
 - Reminders may arrive some minutes late: Android limits exact alarms and battery saving can delay them.
-- No calendar sync, wearables, bank or market feeds, screen-time access, or PDF/DOCX reading.
+- No private calendar/mail/task account sync, wearables, bank feeds, live market feeds, screen-time access, or full PDF/DOCX text extraction.
 - Health and wellness features do not diagnose. Finance tools do not move money or trade.
 
 ## Project structure
-`src/App.tsx` screens; `src/agents/` offline rules and online client; `src/patterns.ts` pattern analysis; `src/reminders.ts` notifications; `src/tasks.ts` repeating tasks; `src/storage.ts` data and backup; `Cloudflare-worker/` server; `supabase/` optional schema (not used by the app yet); `.github/workflows/main.yml` APK build.
+`src/App.tsx` screens; `src/agents/` Central Brain and specialist agents; `src/memory.ts` local long-term memory; `src/adaptive.ts` local adaptive analysis; `src/voice.ts` speech input; `src/integrations.ts` public integrations (weather); `src/reminders.ts` notifications; `src/tasks.ts` repeating tasks; `src/storage.ts` encrypted local data and backup; `Cloudflare-worker/` separately protected optional server; `.github/workflows/main.yml` APK build. Google OAuth and frontend account sign-in are intentionally excluded.
 
 ## Intelligence architecture (Phase 1)
 
