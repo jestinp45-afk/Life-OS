@@ -198,3 +198,38 @@ describe("Phase 6 Central Brain orchestration", () => {
     expect(JSON.stringify(data)).toBe(before);
   });
 });
+
+
+import { createMemory, searchMemories, normaliseMemory } from "../src/memory";
+import { buildAdaptiveSummary } from "../src/adaptive";
+import { resolveSpeechLanguage } from "../src/voice";
+import { brainReply } from "../src/agents/engine";
+
+describe("Phases 8–10 local intelligence", () => {
+  it("creates, normalises and searches private/shareable memories", () => {
+    const saved = createMemory("I prefer focused study in the morning", "preference", "private");
+    expect(normaliseMemory(saved).scope).toBe("private");
+    expect(searchMemories([saved], "morning study")[0]?.id).toBe(saved.id);
+    expect(normaliseMemory({ text: "legacy memory" }).scope).toBe("private");
+  });
+  it("lets the local Central Brain retrieve a saved memory on request", () => {
+    const data = { ...initial, memory: [{ id: "m1", text: "My long-term goal is to become a nurse", category: "goal", scope: "private", createdAt: new Date().toISOString() }] };
+    expect(brainReply("What do you remember about my goal?", data)).toContain("become a nurse");
+  });
+  it("builds adaptive observations only from logged records and explicit feedback", () => {
+    const data = { ...initial, tasks: [
+      { ...task, id: "t1", done: true, completedOn: today(), area: "Study", time: "07:00" },
+      { ...task, id: "t2", done: true, completedOn: today(), area: "Study", time: "07:00" },
+      { ...task, id: "t3", done: true, completedOn: today(), area: "Study", time: "07:00" },
+    ], feedback: [{ rating: "helpful" }, { rating: "helpful" }, { rating: "not-helpful" }] };
+    const summary = buildAdaptiveSummary(data);
+    expect(summary.bestTaskArea).toBe("Study");
+    expect(summary.preferredStartHour).toBe(7);
+    expect(summary.helpful).toBe(2);
+  });
+  it("maps common preferred languages to speech-recognition locale tags", () => {
+    expect(resolveSpeechLanguage("Malayalam", "en-US")).toBe("ml-IN");
+    expect(resolveSpeechLanguage("English", "en-US")).toBe("en-IN");
+    expect(resolveSpeechLanguage("", "ta-IN")).toBe("ta-IN");
+  });
+});
