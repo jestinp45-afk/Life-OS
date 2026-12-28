@@ -75,7 +75,7 @@ function specialistProposal(agentId: AgentId, data: Data, permitted: Group[]): C
       if (!hasGroup(used,"study") && !hasGroup(used,"personal")) return null;
       recommendation = "Choose one concrete skill or career milestone and define a small next step."; rationale = "Career and personal goal metadata are within this agent's permitted scope."; break;
     case "spiritual":
-      recommendation = "If useful, reserve a quiet, pressure-free time for reflection or Bible reading; missed routines do not imply failure."; rationale = "Only personal goal and reading-log scope is permitted; private prayer notes are excluded."; break;
+      recommendation = "If useful, reserve a quiet, pressure-free time for reflection or Bible reading; missed routines do not imply failure."; rationale = "Only personal goal and reading-log scope is permitted; journal and prayer-note content is not accessed."; break;
     case "relationships":
       recommendation = "For a difficult conversation, clarify the concern and desired outcome before responding; private journal content is excluded."; rationale = "Only permitted personal/task metadata is available; relationship reflections are never shared."; break;
     case "digital":
