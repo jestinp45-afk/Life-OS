@@ -33,7 +33,7 @@ function systemPrompt(body) {
   return [
     role,
     "Work the way the user likes: follow STYLE for tone, length, language, waking hours, focus time and instructions, and respect what is in REMEMBERED.",
-    "Base claims about the user only on DATA. Patterns are associations, not proof. If there is too little data, say so instead of guessing.",
+    "Base claims about the user only on DATA. Patterns are associations, not proof. If there is too little data, say so instead of guessing. Use DATA.personalIntelligence.feedbackGuidance to adjust recommendation density, but never infer why a user disliked a response.",
     "Never suggest food or skin products that conflict with allergies or concerns listed in STYLE.",
     "Do not diagnose, prescribe or change medicine doses, or promise financial returns. If the user may be in danger, urge them to contact local emergency services.",
     "You cannot change anything in the app yourself. To suggest tasks, or a lasting preference to remember, finish with a line <<ACTIONS>> followed only by a JSON array, for example",
@@ -45,6 +45,8 @@ function systemPrompt(body) {
     `STYLE: ${JSON.stringify(body.style || {})}`,
     `REMEMBERED: ${JSON.stringify(body.memory || [])}`,
     `DATA: ${JSON.stringify(body.context || {})}`,
+    "EXTERNAL EVIDENCE: Use only the supplied EVIDENCE for source-backed claims. Cite claims inline as [S1], [S2] matching evidence order. Explain when a result is metadata only, a public-domain Bible passage, or a source homepage rather than direct evidence. Never claim a source was reviewed if it is absent. If evidence is empty, clearly say external retrieval did not return a matching source and provide cautious general guidance without fabricated citations.",
+    `EVIDENCE: ${JSON.stringify(body.evidence || {})}`,
   ].join("\n");
 }
 
@@ -110,6 +112,68 @@ async function withinLimit(user, env) {
   return true;
 }
 
+
+const PHASE2_AGENTS = new Set(["health", "diet", "study", "spiritual", "finance"]);
+const cleanText = value => String(value || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim().slice(0, 1800);
+const safeFetch = async (url, headers = {}) => {
+  const response = await fetch(url, { headers: { "User-Agent": "Life-OS-Knowledge/1.0 (personal learning assistant)", ...headers }, signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw Error(`Source returned ${response.status}`);
+  return response;
+};
+async function retrieveEvidence(agent, query) {
+  const q = query.trim().slice(0, 300);
+  const now = new Date().toISOString();
+  const items = [];
+  const add = (id, title, url, publisher, excerpt) => {
+    const text = cleanText(excerpt);
+    if (text) items.push({ id, title: String(title).slice(0, 220), url, publisher, retrievedAt: now, excerpt: text });
+  };
+  if (["health", "diet", "study"].includes(agent)) {
+    const term = encodeURIComponent(q);
+    const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=4&sort=relevance&term=${term}`;
+    const search = await safeFetch(searchUrl);
+    const ids = (await search.json()).esearchresult?.idlist || [];
+    if (ids.length) {
+      const summaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=${ids.join(",")}`;
+      const summary = await (await safeFetch(summaryUrl)).json();
+      for (const id of ids.slice(0, 4)) {
+        const row = summary.result?.[id];
+        if (row) add(`pubmed-${id}`, row.title || "PubMed record", `https://pubmed.ncbi.nlm.nih.gov/${id}/`, "PubMed / NCBI", `${row.title || ""}. Journal: ${row.fulljournalname || row.source || ""}. Published: ${row.pubdate || ""}. PMID: ${id}. Abstract text is not included in this metadata record.`);
+      }
+    }
+  }
+  if (agent === "study") {
+    const url = `https://api.openalex.org/works?search=${encodeURIComponent(q)}&per-page=4&select=id,doi,title,publication_year,authorships,primary_location`;
+    const data = await (await safeFetch(url)).json();
+    for (const work of (data.results || []).slice(0, 4)) {
+      const landing = work.doi || work.id;
+      add(`openalex-${work.id}`, work.title || "Research work", landing, "OpenAlex", `${work.title || ""}. Publication year: ${work.publication_year || "unknown"}. OpenAlex scholarly metadata. Check the publisher record for full text and peer-review status.`);
+    }
+  }
+  if (agent === "spiritual") {
+    // bible-api.com serves public-domain KJV text. Only explicit chapter/verse references are queried.
+    const match = q.match(/\b(Genesis|Exodus|Leviticus|Numbers|Deuteronomy|Joshua|Judges|Ruth|Psalms?|Proverbs|Ecclesiastes|Isaiah|Jeremiah|Matthew|Mark|Luke|John|Acts|Romans|Corinthians|Galatians|Ephesians|Philippians|Colossians|Thessalonians|Timothy|Hebrews|James|Peter|Revelation)\s+\d+(?::\d+(?:-\d+)?)?/i);
+    if (match) {
+      const passage = encodeURIComponent(match[0].replace(/^Psalms\b/i, "Psalm"));
+      const data = await (await safeFetch(`https://bible-api.com/${passage}?translation=kjv`)).json();
+      if (data.text) add("kjv-passage", data.reference || match[0], `https://bible-api.com/${passage}?translation=kjv`, "King James Version (public domain)", `${data.reference}: ${data.text}`);
+    }
+  }
+  if (agent === "finance") {
+    const targets = [
+      ["rbi", "Reserve Bank of India", "https://www.rbi.org.in/", "Official Indian central-bank information. Use RBI publications for monetary policy, banking and financial-system context."],
+      ["sebi", "SEBI Investor Education", "https://investor.sebi.gov.in/", "Official Indian securities-market investor education. Review risk, diversification, fraud prevention and investor rights."],
+    ];
+    for (const [id, title, url, fallback] of targets) {
+      try {
+        const html = await (await safeFetch(url)).text();
+        add(id, title, url, title, cleanText(html).slice(0, 1400) || fallback);
+      } catch { add(id, title, url, title, fallback); }
+    }
+  }
+  return { agent, query: q, sources: items.slice(0, 8), notice: items.length ? undefined : "No matching source records were returned. Do not invent evidence; offer official source links instead." };
+}
+
 export default {
   async fetch(req, env) {
     const origin = req.headers.get("Origin");
@@ -125,8 +189,9 @@ export default {
     if (origin && !allowed.includes(origin)) return out({ error: "Origin not allowed" }, 403);
     if (req.method === "OPTIONS") return new Response(null, { headers: cors });
     const path = new URL(req.url).pathname;
-    if (path === "/health" && req.method === "GET") return out({ ok: true, auth: "required" });
-    if (path !== "/api/chat" || req.method !== "POST") return out({ error: "Not found" }, 404);
+    if (path === "/health" && req.method === "GET") return out({ ok: true, service: "life-os-ai-gateway", auth: "required" });
+    if (path === "/api/catalog" && req.method === "GET") return out({ ok: true, version: 1, agents: Object.keys(AGENTS), knowledgeRetrieval: "phase-2-enabled-for-health-diet-study-spiritual-finance", externalActions: "user-approval-required" });
+    if (!["/api/chat", "/api/knowledge/search"].includes(path) || req.method !== "POST") return out({ error: "Not found" }, 404);
 
     const auth = req.headers.get("Authorization") || "";
     const claims = await verifyJwt(auth.startsWith("Bearer ") ? auth.slice(7) : "", env);
@@ -135,11 +200,19 @@ export default {
     if (!emails.length) return out({ error: "ALLOWED_EMAILS is not configured" }, 503);
     if (!emails.includes(String(claims.email || "").toLowerCase())) return out({ error: "This account is not allowed" }, 403);
     if (!(await withinLimit(claims.sub, env))) return out({ error: "Rate limit exceeded" }, 429);
+    if (path === "/api/knowledge/search" && req.method === "POST") {
+      let searchBody;
+      try { searchBody = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+      if (!PHASE2_AGENTS.has(searchBody?.agent) || typeof searchBody?.query !== "string" || !searchBody.query.trim() || searchBody.query.length > 1200) return out({ error: "Invalid agent or query" }, 400);
+      try { return out(await retrieveEvidence(searchBody.agent, searchBody.query)); }
+      catch { return out({ error: "External knowledge source temporarily unavailable" }, 502); }
+    }
     if (!env.AI_PROVIDER_URL || !env.AI_PROVIDER_KEY || !env.AI_MODEL) return out({ error: "AI provider is not configured" }, 503);
 
     let body;
     try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
     if (typeof body?.message !== "string" || !body.message.trim() || body.message.length > 8000) return out({ error: "Invalid message" }, 400);
+    if (body.agent !== undefined && !Object.prototype.hasOwnProperty.call(AGENTS, body.agent)) return out({ error: "Unknown agent" }, 400);
     const system = systemPrompt(body);
     if (system.length > 60000) return out({ error: "Too much data to send. Share fewer categories." }, 400);
     const history = (Array.isArray(body.history) ? body.history.slice(-8) : [])
@@ -162,6 +235,7 @@ export default {
     } catch {
       return out({ error: "AI provider unreachable" }, 502);
     }
-    return out({ reply: reply || "No response returned." });
+    const citations = Array.isArray(body.evidence?.sources) ? body.evidence.sources.slice(0, 8).map((source, index) => `[S${index + 1}] ${String(source.title || "Source").slice(0, 180)} — ${String(source.publisher || "Publisher").slice(0, 100)} — ${String(source.url || "").slice(0, 500)} (retrieved ${String(source.retrievedAt || "")})`).join("\n") : "";
+    return out({ reply: `${reply || "No response returned."}${citations ? `\n\nSources\n${citations}` : ""}` });
   },
 };
