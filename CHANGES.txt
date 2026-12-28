@@ -26,3 +26,25 @@ Phase 3 — Personal Intelligence
 - Added Helpful / Not helpful feedback controls for assistant replies; feedback remains local and is capped.
 - Passed structured intelligence context to online Central Brain while preserving existing agent data permissions and exclusions.
 - Added offline Central Brain personal intelligence / adaptive plan response.
+
+Phase 4 — Proactive AI & Predictive Planning
+- Added a local-first proactive planning engine for overdue work, approaching deadline clusters, matching-time schedule collisions, overloaded days, low logged recovery patterns and budget thresholds.
+- Added a 7-day outlook and tomorrow preparation panel to Reports.
+- Added Central Brain prompts that use the local proactive planner even when online AI is disabled.
+- The planner is advisory only: it never edits tasks, changes schedules, alters medication, or executes financial actions.
+- Added regression tests for deadline clusters, collisions, overloaded days, missing data and non-mutation.
+- Updated app package version to 1.3.0.
+
+Phase 5 – Controlled Multi-Agent Collaboration (1.4.0)
+- Added a Central Brain collaboration coordinator and bounded specialist proposal contracts.
+- Preserved all 17 specialised agents and their existing responsibility/data-group boundaries.
+- Specialists are read-only advisors; no direct agent-to-agent calls, messages or shared memory are introduced.
+- Added permission-filtered collaboration proposals, conflict summaries, priority ordering and explicit approval requirements.
+- Added Central Brain cross-domain collaboration mode to online and offline conversation paths.
+- Added Cloudflare prompt governance so the Central Brain remains the single coordinator and cannot claim unperformed agent actions.
+- Added tests for coordinator authority, permission isolation, no side effects and exclusion of private journal/prayer content.
+
+Phase 6 — Central Brain Orchestration
+- Added seven-day, cross-domain prioritised review combining Phase 4 signals and Phase 5 specialist proposals.
+- Central Brain remains the sole coordinator; specialists remain bounded read-only advisors.
+- Added selected/deferred commitments, conflict summaries, approval metadata, offline and online integration, and governance tests.

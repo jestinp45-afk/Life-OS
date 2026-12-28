@@ -56,3 +56,14 @@ This package is based on the Phase 3 source archive, which already contains ever
 2. Run `npm test` and `npm run build`; fix any dependency-backed TypeScript or test failures.
 3. Configure Supabase and Cloudflare Worker secrets/variables, deploy the Worker, and test each enabled knowledge adapter.
 4. Push to GitHub and run the Android workflow; test the APK on a physical Android device, including sign-in, local vault, reminders, backup/restore, sharing permissions and feedback.
+
+## Phase 4 — Proactive AI & Predictive Planning
+
+Implemented in the Phase 4 source package:
+- `src/agents/proactive.ts` provides a local-first rules engine for overdue tasks, near-term deadline clusters, exact matching-time collisions, overloaded days, repeated low sleep/energy check-ins, and budget thresholds.
+- Reports includes a seven-day proactive outlook, warning signals and a tomorrow preparation summary.
+- Central Brain can produce an offline proactive planning review from locally stored records.
+- The engine is advisory and non-mutating. It does not autonomously move tasks or make health/financial decisions.
+- Regression tests cover the main signals and ensure no source records are modified.
+
+Known limits: task durations and travel time are not currently modelled, so time collisions only detect identical recorded start times. These heuristics are not trained predictive models and should not be treated as guarantees. Google Calendar integration and background prediction remain future work.

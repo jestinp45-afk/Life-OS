@@ -70,3 +70,17 @@ Phase 3 adds a local-first intelligence layer to the Central Brain. It summarise
 Assistant replies now have Helpful / Not helpful feedback. Feedback is stored on-device (maximum 100 entries) and adjusts recommendation density. The online Central Brain receives a structured intelligence summary only from data groups enabled for the active agent; journal and prayer notes remain excluded.
 
 This phase is implemented in source. Run `npm install`, `npm test` and `npm run build` in an environment with dependencies available before deployment.
+
+
+## Phase 4 — Proactive Intelligence
+
+The Reports area now includes a local seven-day planning review for overdue work, deadline clusters, possible same-time conflicts, overloaded days, logged recovery patterns and budget thresholds. The Central Brain can explain the same review offline. This is advisory rules-based planning; it does not automatically change records. See `docs_PHASE_4_AUDIT.md` for scope and verification limits.
+
+## Phase 5: controlled collaboration
+
+Life-OS uses the Central Brain as its only multi-agent coordinator. The 17 specialised agents provide bounded, read-only recommendations within the user's enabled data-sharing permissions. Agents do not call or message one another directly. Cross-domain proposals are combined by the Central Brain, conflicts are surfaced, and any app action still requires explicit user approval. See `docs_PHASE_5_COLLABORATION.md`.
+
+
+## Phase 6 — Central Brain Orchestration
+
+Phase 6 adds a seven-day prioritised review that combines proactive signals, permitted tasks/study commitments, and bounded Phase 5 specialist proposals. The Central Brain remains the only coordinator. The orchestration pass is read-only; all supported changes still require explicit user approval. See `docs_PHASE_6_ORCHESTRATION.md`.
