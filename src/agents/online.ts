@@ -6,6 +6,8 @@ import { getAgentProfile, getAgentSources } from "./registry";
 import { routeMessage } from "./router";
 import { retrieveAgentKnowledge } from "./knowledge";
 import { buildPersonalIntelligence } from "./intelligence";
+import { coordinateAgents } from "./collaboration";
+import { buildCentralOrchestration } from "./orchestration";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -95,7 +97,9 @@ export async function askOnline(data: Data, token: string, message: string, opti
   if (!token) throw Error("Sign in first.");
   const now = new Date();
   const routed = routeMessage(message, options.agent);
-  const activeAgent = routed.agent || undefined;
+  const coordinationMode = /coordinate|collaborat|across (my|all)|whole life|balanced plan|weekly plan|daily plan|workload/i.test(message);
+  // A cross-domain request belongs to the Central Brain, not whichever specialist keyword matched first.
+  const activeAgent = coordinationMode ? undefined : (routed.agent || undefined);
   const profile = getAgentProfile(activeAgent);
   // Phase 2: retrieve evidence for the five first-wave specialist agents.
   // The gateway enforces the source allowlist and returns citations with excerpts.
@@ -111,6 +115,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
     body: JSON.stringify({
       message,
       agent: activeAgent,
+      coordinationMode,
       route: { confidence: routed.confidence, reason: routed.reason },
       sourceIds: profile ? getAgentSources(profile.id).map(source => source.id) : [],
       evidence: knowledge,
@@ -119,7 +124,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
       style: { name: data.settings.name, ...data.settings.profile },
       memory: data.memory.slice(0, 30).map(m => cut(m.text)),
       history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.every((g: Group) => sharedGroups(data, activeAgent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
-      context: { ...buildContext(data, sharedGroups(data, activeAgent)), personalIntelligence: buildPersonalIntelligence(data, sharedGroups(data, activeAgent)), surroundings: sharedGroups(data, activeAgent).includes("personal") ? data.settings.sky : undefined },
+      context: { ...buildContext(data, sharedGroups(data, activeAgent)), personalIntelligence: buildPersonalIntelligence(data, sharedGroups(data, activeAgent)), centralCoordination: coordinateAgents(data, message, sharedGroups(data, activeAgent)), centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, sharedGroups(data, activeAgent)) : undefined, surroundings: sharedGroups(data, activeAgent).includes("personal") ? data.settings.sky : undefined },
     }),
   });
   const body = await res.json().catch(() => ({}));
