@@ -42,8 +42,8 @@ describe("overdue repeats", () => {
   });
 });
 
-import { AGENT_REGISTRY, KNOWLEDGE_SOURCES, getAgentProfile } from "../src/agents/registry";
-import { routeMessage, validateAgentId } from "../src/agents/router";
+import { AGENT_REGISTRY, KNOWLEDGE_SOURCES, getAgentProfile } from "../src/agents/registry.ts";
+import { routeMessage, validateAgentId } from "../src/agents/router.ts";
 
 describe("agent intelligence foundation", () => {
   it("registers every existing agent exactly once", () => {
@@ -112,5 +112,89 @@ describe("Phase 3 data-group isolation", () => {
     const data = { ...initial, goals: [{ id: "h", title: "Health goal", area: "Health", progress: 0 }] };
     expect(buildPersonalIntelligence(data, ["health"]).progress.openGoals).toBe(1);
     expect(buildPersonalIntelligence(data, ["personal"]).progress.openGoals).toBe(0);
+  });
+});
+
+import { buildProactiveBrief } from "../src/agents/proactive";
+
+describe("Phase 4 proactive planning", () => {
+  it("flags overdue work and deadline clusters without changing source records", () => {
+    const before = JSON.stringify(initial);
+    const start = today();
+    const data = {
+      ...initial,
+      tasks: [
+        { ...task, id: "late", title: "Late task", due: addDays(start, -1), done: false },
+        { ...task, id: "due1", title: "Task one", due: addDays(start, 1), done: false },
+        { ...task, id: "due2", title: "Task two", due: addDays(start, 2), done: false },
+      ],
+      study: [{ title: "Exam revision", due: addDays(start, 2), done: false }],
+    };
+    const brief = buildProactiveBrief(data, start, 7);
+    expect(brief.signals.some(x => x.id === "overdue-tasks")).toBe(true);
+    expect(brief.signals.some(x => x.id === "deadline-cluster")).toBe(true);
+    expect(JSON.stringify(initial)).toBe(before);
+  });
+  it("detects same-time collisions and overloaded days", () => {
+    const start = today();
+    const date = addDays(start, 1);
+    const data = { ...initial, tasks: Array.from({ length: 5 }, (_, i) => ({ ...task, id: String(i), title: `Task ${i}`, due: date, time: "09:00", done: false })) };
+    const brief = buildProactiveBrief(data, start, 7);
+    expect(brief.signals.some(x => x.id.startsWith("time-collision"))).toBe(true);
+    expect(brief.signals.some(x => x.id === `busy-day-${date}`)).toBe(true);
+  });
+  it("does not invent warnings when records are missing", () => {
+    const brief = buildProactiveBrief(initial, today(), 7);
+    expect(brief.signals).toHaveLength(0);
+    expect(brief.days).toHaveLength(7);
+    expect(brief.limitations.length).toBeGreaterThan(0);
+  });
+});
+
+import { coordinateAgents } from "../src/agents/collaboration";
+
+describe("Phase 5 controlled agent collaboration", () => {
+  it("keeps the Central Brain as sole coordinator and proposals approval-gated", () => {
+    const plan = coordinateAgents(initial, "Create a balanced plan across my whole life", ["tasks", "study", "health", "money", "personal", "documents"]);
+    expect(plan.coordinator).toBe("central-brain");
+    expect(plan.participants.length).toBeGreaterThan(1);
+    expect(plan.proposals.every(p => p.requiresApproval)).toBe(true);
+    expect(plan.governance.some(x => x.includes("no direct agent-to-agent"))).toBe(true);
+  });
+  it("does not expose health-derived proposals when health sharing is disabled", () => {
+    const data = { ...initial, checkins: [{ date: today(), sleepHours: 4, energy: 1 }] };
+    const plan = coordinateAgents(data, "Coordinate health, sleep and study", ["study", "tasks"]);
+    expect(plan.proposals.some(p => ["health", "sleep", "wellness", "activity"].includes(p.agentId))).toBe(false);
+  });
+  it("does not create side effects or modify personal records", () => {
+    const before = JSON.stringify(initial);
+    coordinateAgents(initial, "Coordinate my finance and study plan", ["money", "study", "tasks"]);
+    expect(JSON.stringify(initial)).toBe(before);
+  });
+  it("keeps private relationship and prayer notes out of proposals", () => {
+    const data = { ...initial, journal: [{ category: "private", note: "secret reflection" }], prayers: [{ note: "private prayer" }] };
+    const plan = coordinateAgents(data, "Coordinate my relationships and spiritual routine", ["personal", "tasks"]);
+    expect(JSON.stringify(plan)).not.toContain("secret reflection");
+    expect(JSON.stringify(plan)).not.toContain("private prayer");
+  });
+});
+
+import { buildCentralOrchestration } from "../src/agents/orchestration";
+
+describe("Phase 6 Central Brain orchestration", () => {
+  it("keeps Central Brain as sole coordinator and approval-gates recommendations", () => {
+    const data = { ...initial, tasks: [{ ...task, id: "urgent-task", title: "Submit assignment", priority: "urgent" as const }], study: [{ id: "s1", title: "Revision", due: today(), done: false }] };
+    const plan = buildCentralOrchestration(data, "orchestrate my day", ["tasks", "study"]);
+    expect(plan.coordinator).toBe("central-brain");
+    expect(plan.selected.some(x => x.id === "task:urgent-task")).toBe(true);
+    expect(plan.selected.every(x => x.requiresApproval)).toBe(true);
+    expect(plan.safeguards.some(x => x.includes("sole coordinator"))).toBe(true);
+  });
+  it("does not expose or schedule data from disabled groups and does not mutate source records", () => {
+    const data = { ...initial, tasks: [{ ...task, id: "private-task", title: "Personal task" }], study: [{ id: "private-study", title: "Study note", due: today(), done: false }] };
+    const before = JSON.stringify(data);
+    const plan = buildCentralOrchestration(data, "plan my day", []);
+    expect(plan.selected).toHaveLength(0);
+    expect(JSON.stringify(data)).toBe(before);
   });
 });
