@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import App from "./App";
-import { initAuth } from "./auth";
 import { awayWasExpected, clearData, hasVault, unlock } from "./storage";
 
 const LOCK_AFTER_MS = 60000;
@@ -38,7 +37,7 @@ export default function Lock() {
     if (creating && pass.length < 12) return setError("Use at least 12 characters.");
     if (creating && pass !== again) return setError("The passphrases do not match.");
     setBusy(true); setError("");
-    try { await unlock(pass); initAuth(); setPass(""); setAgain(""); setOpen(true); }
+    try { await unlock(pass); setPass(""); setAgain(""); setOpen(true); }
     catch { setError(creating ? "Could not create the vault. Your old data was not changed." : "Wrong passphrase, or the data is damaged."); }
     setBusy(false);
   };

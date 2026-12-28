@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Play, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Play, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity, Mic, MicOff, CloudSun, Search } from "lucide-react";
 import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
@@ -7,9 +7,8 @@ import { buildPersonalIntelligence, feedbackForReply } from "./agents/intelligen
 import { buildProactiveBrief } from "./agents/proactive";
 import { coordinateAgents } from "./agents/collaboration";
 import { buildCentralOrchestration } from "./agents/orchestration";
-import { askOnline, sharedGroups, GROUPS } from "./agents/online";
+import { sharedGroups, GROUPS } from "./agents/online";
 import { buildPatterns } from "./patterns";
-import { authClient } from "./auth";
 import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
@@ -21,6 +20,10 @@ import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { total, uid } from "./util";
 import More from "./More";
 import type { Data, AgentId, Task, Action, Profile } from "./types";
+import { getWeather } from "./integrations";
+import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope } from "./memory";
+import { buildAdaptiveSummary } from "./adaptive";
+import { startVoiceCapture, resolveSpeechLanguage } from "./voice";
 
 const icons: any = { more: Wallet, today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
@@ -41,10 +44,6 @@ export default function App() {
   const [page, setPage] = useState("brain");
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
-  const [authToken, setAuthToken] = useState("");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authStatus, setAuthStatus] = useState("");
   const [toast, setToast] = useState("");
   const [filter, setFilter] = useState("All");
   const [modal, setModal] = useState<Kind | "">("");
@@ -52,10 +51,19 @@ export default function App() {
   const [day, setDay] = useState(today);
   const [wake, setWake] = useState(0);
   const [memo, setMemo] = useState("");
+  const [memoCategory, setMemoCategory] = useState<MemoryCategory>("preference");
+  const [memoScope, setMemoScope] = useState<MemoryScope>("private");
+  const [memorySearch, setMemorySearch] = useState("");
+  const [integrationBusy, setIntegrationBusy] = useState(false);
+  const [integrationStatus, setIntegrationStatus] = useState("");
+  const [weatherSummary, setWeatherSummary] = useState("");
+  const [listening, setListening] = useState(false);
+  const voiceStopRef = useRef<(() => void) | null>(null);
   const intelligence = buildPersonalIntelligence(d);
   const proactive = buildProactiveBrief(d);
 
   useEffect(() => save(d), [d]);
+  useEffect(() => () => { voiceStopRef.current?.(); }, []);
   // An unfinished form survives the auto-lock.
   const [draftRead, setDraftRead] = useState(false);
   useEffect(() => {
@@ -71,12 +79,6 @@ export default function App() {
     const job = modal ? secureStore.setItem("draft", JSON.stringify({ modal, form })) : secureStore.removeItem("draft");
     job.catch(() => {});
   }, [draftRead, modal, form]);
-  useEffect(() => {
-    if (!authClient) return;
-    authClient.auth.getSession().then(({ data }) => setAuthToken(data.session?.access_token || ""));
-    const { data: { subscription } } = authClient.auth.onAuthStateChange((_event, session) => setAuthToken(session?.access_token || ""));
-    return () => subscription.unsubscribe();
-  }, []);
   useEffect(() => {
     // Refresh dates and reminders when the app comes back to the front, and after midnight.
     const onShow = () => { if (document.visibilityState === "visible") { setDay(today()); setWake(n => n + 1); } };
@@ -134,9 +136,7 @@ export default function App() {
   const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean } = {}) => {
     const msg = (preset ?? q).trim();
     if (!msg || busy) return;
-    const shared = d.settings.online ? sharedGroups(d, options.agent) : undefined;
-    let sentOnline = false;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared }].slice(-200) }));
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared: undefined }].slice(-200) }));
     if (!preset) setQ("");
     setPage("brain");
     setTab("chat");
@@ -144,12 +144,6 @@ export default function App() {
     let reply = "";
     let suggestions: Action[] = [];
     try {
-      if (d.settings.online && !/\b(my update|update me|briefing)\b/i.test(msg)) {
-        const answer = await askOnline(d, authToken, msg, options);
-        reply = answer.text;
-        suggestions = answer.actions;
-        sentOnline = true;
-      } else {
         suggestions = extract(msg);
         const wantsCoordination = /coordinate|collaborat|across (my|all)|whole life|balanced plan|weekly plan|daily plan|workload/i.test(msg);
         const wantsProactivePlan = /tomorrow|next seven days|next 7 days|schedule conflict|balanced plan|workload risk/i.test(msg);
@@ -170,12 +164,11 @@ export default function App() {
           const steps = brief.tomorrow.suggestions.length ? brief.tomorrow.suggestions.map(x => `• ${x}`).join("\n") : "• No dated tasks or study deadlines are recorded for tomorrow.";
           reply = `Proactive planning review\n\n${brief.summary}\n\nSignals\n${signals}\n\nTomorrow\n${brief.tomorrow.openTasks} open tasks · ${brief.tomorrow.studyDeadlines} study deadlines\n${steps}\n\nI have not changed your records. This is a local rules-based planning aid; check the dates and adjust anything that no longer applies.`;
         } else reply = brainReply(msg, d);
-      }
     } catch (e) {
-      reply = `Online AI unavailable (${e instanceof Error ? e.message : e}). Offline answer:\n\n${brainReply(msg, d)}`;
+      reply = `Local assistant fallback (${e instanceof Error ? e.message : e}):\n\n${brainReply(msg, d)}`;
     }
     const agentName = AGENTS.find(a => a.id === options.agent)?.name;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: sentOnline ? shared : undefined }].slice(-200) }));
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: undefined }].slice(-200) }));
     setBusy(false);
   };
 
@@ -195,6 +188,28 @@ export default function App() {
     const { title, due, time, priority, repeat } = action;
     return { ...a, chats, tasks: [{ id: uid(), title, due, time, priority, repeat, area: "Personal", done: false, remind: true }, ...a.tasks] };
   });
+
+  const checkWeather = async () => {
+    setIntegrationBusy(true); setIntegrationStatus("Requesting location permission and checking weather…");
+    try { const weather = await getWeather(); const summary = `${weather.temperature}°C · feels like ${weather.apparentTemperature}°C · wind ${weather.windSpeed} km/h`; setWeatherSummary(summary); settings({ sky: summary, weatherUpdatedAt: new Date().toISOString() }); setIntegrationStatus("Weather updated. Your coordinates are not saved."); }
+    catch (error) { setIntegrationStatus(error instanceof Error ? error.message : String(error)); }
+    finally { setIntegrationBusy(false); }
+  };
+  const toggleVoice = () => {
+    if (listening) { voiceStopRef.current?.(); voiceStopRef.current = null; setListening(false); return; }
+    setListening(true);
+    voiceStopRef.current = startVoiceCapture(text => { setQ(text); setToast("Voice captured. Review the text and press Send when ready."); }, message => { setToast(message); setListening(false); }, () => { setListening(false); voiceStopRef.current = null; }, d.settings.profile.language);
+  };
+  const addMemory = () => {
+    if (!memo.trim()) return;
+    patch({ memory: [createMemory(memo, memoCategory, memoScope), ...d.memory] }); setMemo("");
+  };
+  const editMemory = (row: any) => {
+    const next = prompt("Edit this memory", String(row.text || ""));
+    if (next === null) return;
+    if (!next.trim()) { setToast("Memory text cannot be empty."); return; }
+    patch({ memory: d.memory.map((item: any) => item.id === row.id ? { ...normaliseMemory(item), text: next.trim().slice(0, 1000), updatedAt: new Date().toISOString() } : item) });
+  };
 
   const profileField = (k: keyof Profile, label: string, type = "text", options?: string[]) => (
     <label>{label}
@@ -305,7 +320,7 @@ export default function App() {
           {page === "brain" && tab === "chat" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
             <div className="brain card">
-              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{d.settings.online ? "Online AI" : "Offline rules"}</span></div>
+              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{"Offline rules"}</span></div>
               {d.settings.online && <p className="muted">Shared with AI: {sharing.length ? sharing.join(", ") : "no saved data (choose in Settings)"}</p>}
               <div className="actions">
                 <button className="secondary" disabled={busy} onClick={() => send("Analyse my patterns and suggest a plan that fits my style.", { deep: true })}>Analyse my patterns</button>
@@ -319,7 +334,7 @@ export default function App() {
                     <small>{m.role === "user" ? "YOU" : (m.agent || "Central Brain").toUpperCase()}</small>
                     <p>{m.content}</p>
                     {m.role === "assistant" && <div className="actions">
-                      <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: "en-US" }).catch(() => setToast("Voice is not available."))}>Listen</button>
+                      <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: resolveSpeechLanguage(d.settings.profile.language, navigator.language) }).catch(() => setToast("Voice is not available."))}>Listen</button>
                       <button className="secondary" aria-label="This response was helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "helpful") })}>Helpful</button>
                       <button className="secondary" aria-label="This response was not helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "not-helpful") })}>Not helpful</button>
                     </div>}
@@ -336,7 +351,7 @@ export default function App() {
                 ))}
                 {busy && <p>Thinking…</p>}
               </div>
-              <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button className="primary"><Send size={16} /></button></form>
+              <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button type="button" className="secondary" aria-label={listening ? "Stop voice input" : "Start voice input"} onClick={toggleVoice}>{listening ? <MicOff size={16} /> : <Mic size={16} />}</button><button className="primary"><Send size={16} /></button></form>
               <small className="muted">AI can be wrong. Check important advice. Nothing is saved without your approval.</small>
             </div>
             <div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={() => run()}>Run all agents</button></div>
@@ -470,20 +485,37 @@ export default function App() {
 
           {page === "settings" && <>
             {head("Settings & Privacy", "AI modes, permissions, backups and security.")}
+            <h2>External integrations · Phase 7</h2>
             <div className="card settings">
-              <Setting title="Online AI mode" detail="Sends your message, recent chat, My Style and saved memories to your AI provider, plus only the data you switch on below. Journal, prayer and relationship notes are never attached." value={d.settings.online} change={v => { if (v && !authToken) { setToast("Sign in first to enable online AI."); return; } settings({ online: v }); }} />
-              <div className="auth-panel">
-                <b>Account for Online AI</b>
-                <small>{authClient ? (authToken ? "Signed in" : "Sign in to enable online AI.") : "Sign-in is off: this build has no Supabase settings."}</small>
-                <input type="email" autoComplete="email" placeholder="Email address" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
-                <input type="password" autoComplete="current-password" placeholder="Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
-                <div className="actions">
-                  <button className="secondary" disabled={!authClient} onClick={async () => { const { error } = await authClient!.auth.signInWithPassword({ email: authEmail, password: authPassword }); setAuthStatus(error ? error.message : "Signed in."); }}>Sign in</button>
-                  <button className="secondary" disabled={!authClient} onClick={async () => { const { error } = await authClient!.auth.signUp({ email: authEmail, password: authPassword }); setAuthStatus(error ? error.message : "Sign-up sent. Check your email if confirmation is on."); }}>Create account</button>
-                  <button className="secondary" disabled={!authClient || !authToken} onClick={async () => { await authClient!.auth.signOut(); settings({ online: false }); setAuthStatus("Signed out."); }}>Sign out</button>
-                </div>
-                {authStatus && <small>{authStatus}</small>}
-              </div>
+              <p className="muted">Google Calendar, Gmail and Google Tasks authentication/connectors are intentionally not included. Life-OS does not request Google sign-in or store Google tokens.</p>
+              <div className="between"><b><CloudSun size={15}/> Weather & location</b><button className="secondary" disabled={integrationBusy} onClick={checkWeather}>Check local weather</button></div>
+              <p className="muted">Uses device location only after permission and Open-Meteo weather data. Coordinates are used for the request and are not saved.</p>
+              {(weatherSummary || d.settings.sky) && <small>{weatherSummary || d.settings.sky} · {d.settings.weatherUpdatedAt ? new Date(d.settings.weatherUpdatedAt).toLocaleString() : "Previously checked"}</small>}
+              {integrationStatus && <p className="muted" role="status">{integrationStatus}</p>}
+              <p className="muted">Other private account integrations are not enabled. No Google or third-party account authentication is configured.</p>
+            </div>
+            <h2>Long-term memory · Phase 8</h2>
+            <div className="card settings">
+              <p className="muted">Memories are encrypted with your local vault. Private memories never enter AI context. Only memories explicitly marked Shareable can be retrieved for online AI, and only when Personal goals sharing is enabled.</p>
+              <form className="actions" onSubmit={e => { e.preventDefault(); addMemory(); }}>
+                <input placeholder="Add a preference, goal, routine or decision" value={memo} onChange={e => setMemo(e.target.value)} />
+                <select value={memoCategory} onChange={e => setMemoCategory(e.target.value as MemoryCategory)}><option value="preference">Preference</option><option value="goal">Goal</option><option value="routine">Routine</option><option value="project">Project</option><option value="decision">Decision</option><option value="other">Other</option></select>
+                <select value={memoScope} onChange={e => setMemoScope(e.target.value as MemoryScope)}><option value="private">Private</option><option value="shareable">Shareable with AI</option></select>
+                <button className="secondary">Remember</button>
+              </form>
+              <div className="row"><Search size={14}/><input className="grow" placeholder="Search your memories" value={memorySearch} onChange={e => setMemorySearch(e.target.value)} /></div>
+              {searchMemories(d.memory, memorySearch, 100).map(row => <div className="list-row" key={row.id}><span className="grow"><b>{row.category}</b> · {row.text}<small>{row.scope === "private" ? "Private · never sent to AI" : "Shareable · requires Personal sharing permission"}</small></span><button className="icon-btn" title="Edit memory" onClick={() => editMemory(row)}><Pencil size={13}/></button><button className="icon-btn" title="Delete memory" onClick={() => remove("memory", row.id)}><Trash2 size={13}/></button></div>)}
+              {!d.memory.length && <p className="muted">No memories saved yet.</p>}
+            </div>
+            <h2>Adaptive learning · Phase 9</h2>
+            <div className="card settings">
+              <Setting title="Adaptive recommendations" detail="Use your explicit feedback and records entered in Life-OS to refine recommendation guidance. Analysis stays local; it does not train an external model." value={d.settings.adaptiveEnabled !== false} change={v => settings({ adaptiveEnabled: v })} />
+              {d.settings.adaptiveEnabled !== false && buildAdaptiveSummary(d).observations.map((item, index) => <div className="list-row" key={index}>{item}</div>)}
+            </div>
+            <h2>Online AI & account access</h2>
+            <div className="card settings">
+              <p className="muted">Account authentication is intentionally disabled in this build. Online AI and private account connectors remain off; the Central Brain, specialist agents, local memory, adaptive analysis and voice features continue to work on-device.</p>
+              <Setting title="Online AI mode" detail="Unavailable while account authentication is disabled. No sign-in, sign-up or Google authorization is provided." value={false} change={v => { if (v) setToast("Online AI is disabled because authentication was intentionally removed."); settings({ online: false }); }} />
               {GROUPS.map(([g, title, detail]) => <Setting key={g} title={`Share with AI: ${title}`} detail={detail} value={d.settings.share[g]} change={v => settings({ share: { ...d.settings.share, [g]: v } })} />)}
               <Setting title="Notifications" detail="Task and medication reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
               <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => settings({ name: e.target.value })} /></div>
@@ -515,14 +547,10 @@ export default function App() {
                 {profileField("skin", "Skin type and concerns")}
               </div>
             </div>
-            <h2>What the AI remembers</h2>
+            <h2>Voice & conversational AI · Phase 10</h2>
             <div className="card settings">
-              <form className="actions" onSubmit={e => { e.preventDefault(); if (memo.trim()) { patch({ memory: [{ id: uid(), text: memo.trim().slice(0, 200) }, ...d.memory] }); setMemo(""); } }}>
-                <input placeholder="e.g. No study after 10 pm" value={memo} onChange={e => setMemo(e.target.value)} />
-                <button className="secondary">Remember</button>
-              </form>
-              {d.memory.map(m => <div className="list-row" key={m.id}><span className="grow">{m.text}</span><button className="icon-btn" title="Forget" onClick={() => remove("memory", m.id)}><Trash2 size={13} /></button></div>)}
-              {!d.memory.length && <p className="muted">Nothing yet.</p>}
+              <p className="muted">Voice input uses the device/browser speech-recognition engine when available. It fills the message box only; you must review and press Send. Assistant responses can already be spoken using the Listen buttons. Speech recognition availability depends on Android WebView/browser support and microphone permission.</p>
+              <div className="actions"><button className="secondary" onClick={toggleVoice}>{listening ? <MicOff size={14}/> : <Mic size={14}/>} {listening ? "Stop listening" : "Test voice input"}</button></div>
             </div>
             <p className="muted">Data and backups are encrypted with your passphrase. The app locks after a minute in the background.</p>
           </>}

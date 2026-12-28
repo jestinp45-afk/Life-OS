@@ -17,6 +17,9 @@ export function normalize(raw: any): Data {
   d.settings.share = { ...initial.settings.share, ...old.share };
   if (old.shareSensitive && !old.share) d.settings.share = { ...d.settings.share, tasks: true, study: true, health: true, money: true };
   delete d.settings.shareSensitive;
+  // This build intentionally ships without Google/Supabase account authentication.
+  d.settings.online = false;
+  delete d.settings.googleConnected;
   for (const [k, v] of Object.entries(initial)) {
     if (Array.isArray(v)) d[k] = Array.isArray(d[k]) ? d[k].filter((x: any) => x && typeof x === "object") : [];
   }
@@ -98,6 +101,8 @@ export async function unlock(pass: string) {
   // The plain copies are removed only after the encrypted one is safely written or opened.
   localStorage.removeItem(KEY);
   localStorage.removeItem(KEY + "-unreadable");
+  // Remove any legacy encrypted Google OAuth token from older builds.
+  localStorage.removeItem(EXTRA + "google-oauth-token-v1");
 }
 
 export const load = () => cache;
