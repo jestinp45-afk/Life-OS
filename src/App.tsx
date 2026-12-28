@@ -3,6 +3,7 @@ import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, Boo
 import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
+import { buildPersonalIntelligence, feedbackForReply } from "./agents/intelligence";
 import { askOnline, sharedGroups, GROUPS } from "./agents/online";
 import { buildPatterns } from "./patterns";
 import { authClient } from "./auth";
@@ -48,6 +49,7 @@ export default function App() {
   const [day, setDay] = useState(today);
   const [wake, setWake] = useState(0);
   const [memo, setMemo] = useState("");
+  const intelligence = buildPersonalIntelligence(d);
 
   useEffect(() => save(d), [d]);
   // An unfinished form survives the auto-lock.
@@ -294,7 +296,11 @@ export default function App() {
                   <div key={m.id} className={"bubble " + m.role}>
                     <small>{m.role === "user" ? "YOU" : (m.agent || "Central Brain").toUpperCase()}</small>
                     <p>{m.content}</p>
-                    {m.role === "assistant" && <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: "en-US" }).catch(() => setToast("Voice is not available."))}>Listen</button>}
+                    {m.role === "assistant" && <div className="actions">
+                      <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: "en-US" }).catch(() => setToast("Voice is not available."))}>Listen</button>
+                      <button className="secondary" aria-label="This response was helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "helpful") })}>Helpful</button>
+                      <button className="secondary" aria-label="This response was not helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "not-helpful") })}>Not helpful</button>
+                    </div>}
                     {(m.actions || []).map((a: Action) => (
                       <div className="suggestion" key={a.id}>
                         <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : a.type === "record" ? a.label : `Remember: ${a.text}`}</span>
@@ -406,8 +412,22 @@ export default function App() {
               <Report title="Weekly report" rows={[`Tasks completed: ${done.filter(x => doneOn(x) >= weekStart()).length}`, `Study items completed: ${d.study.filter(x => x.done && (x.completedOn || x.due) >= weekStart()).length}`, `Health check-ins: ${d.checkins.filter(x => x.date >= weekStart() && x.date <= today()).length}`, `Spent: ₹${total(d.expenses.filter(x => x.date >= weekStart() && x.date <= today()))}`]} />
               <Report title="Monthly report" rows={[`Income: ₹${total(d.income.filter(x => x.date?.startsWith(month)))}`, `Expenses: ₹${total(d.expenses.filter(x => x.date?.startsWith(month)))}`, `Tasks completed: ${done.filter(x => doneOn(x)?.startsWith(month)).length}`, `Goals: ${d.goals.length}`]} />
             </div>
+            <h2>Personal Intelligence</h2>
+            <div className="grid">
+              <div className="card"><h3>Progress signals</h3>
+                <div className="list-row"><span className="grow">Tasks completed this week</span><b>{intelligence.progress.tasksCompletedThisWeek}</b></div>
+                <div className="list-row"><span className="grow">Study items completed this week</span><b>{intelligence.progress.studyItemsCompletedThisWeek}</b></div>
+                <div className="list-row"><span className="grow">Goals in progress</span><b>{intelligence.progress.goalsStarted}/{intelligence.progress.openGoals}</b></div>
+                <div className="list-row"><span className="grow">Recent logged sleep average</span><b>{intelligence.progress.recentSleepAverageHours === null ? "—" : `${intelligence.progress.recentSleepAverageHours.toFixed(1)} h`}</b></div>
+              </div>
+              <div className="card"><h3>Adaptive recommendations</h3>
+                {intelligence.insights.length ? intelligence.insights.map(x => <div className="list-row" key={x.id}><span className="grow"><b>{x.title}</b><small>{x.detail}</small></span></div>) : <p className="muted">Add a few task, goal and check-in updates to build useful patterns. No assumptions are made when data is missing.</p>}
+                {intelligence.nextActions.map(x => <div className="list-row" key={x}><span className="grow">{x}</span></div>)}
+              </div>
+            </div>
             <h2>Your patterns</h2>
             <div className="card">{patterns.length ? patterns.map(p => <div className="list-row" key={p.title + p.detail}><span className="grow"><b>{p.title}:</b> {p.detail}</span></div>) : <p className="muted">Not enough history yet. Patterns appear after a week or two of logging.</p>}</div>
+            <p className="muted">Recommendation feedback: {intelligence.feedback.helpful} helpful · {intelligence.feedback.notHelpful} not helpful. Feedback adjusts recommendation density; it is stored locally and does not train an external model.</p>
           </>}
 
           {page === "agents" && ["work", "health", "personal"].includes(hub) && <More d={d} setData={setData} show={hub} />}
@@ -442,6 +462,7 @@ export default function App() {
             <h2>My Style</h2>
             <div className="card settings">
               <div className="fields">
+                <p className="muted">These preferences are used to shape plans and recommendations. Sensitive notes such as journal and prayer entries remain excluded from agent context.</p>
                 {profileField("about", "About me and my goals")}
                 {profileField("tone", "Tone", "text", ["Encouraging", "Gentle", "Direct"])}
                 {profileField("length", "Answer length", "text", ["Short", "Medium", "Detailed"])}
