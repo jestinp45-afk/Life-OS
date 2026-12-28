@@ -41,3 +41,76 @@ describe("overdue repeats", () => {
     expect(toggleTask([late], "a", true, "b").find(x => x.id === "b")?.due).toBe(today());
   });
 });
+
+import { AGENT_REGISTRY, KNOWLEDGE_SOURCES, getAgentProfile } from "../src/agents/registry";
+import { routeMessage, validateAgentId } from "../src/agents/router";
+
+describe("agent intelligence foundation", () => {
+  it("registers every existing agent exactly once", () => {
+    expect(AGENT_REGISTRY.length).toBe(17);
+    expect(new Set(AGENT_REGISTRY.map(a => a.id)).size).toBe(AGENT_REGISTRY.length);
+  });
+  it("maps each agent to source metadata and data permissions", () => {
+    for (const agent of AGENT_REGISTRY) {
+      expect(agent.sourceIds.every(id => KNOWLEDGE_SOURCES.some(s => s.id === id))).toBe(true);
+      expect(Array.isArray(agent.dataGroups)).toBe(true);
+      expect(agent.safety.length).toBeGreaterThan(0);
+    }
+  });
+  it("prioritises explicit agent selection", () => {
+    expect(routeMessage("help me plan meals", "study")).toMatchObject({agent:"study",confidence:"explicit"});
+  });
+  it("routes topics to specialist agents and unknown topics to Central Brain", () => {
+    expect(routeMessage("Can you explain my nutrition and calories?").agent).toBe("diet");
+    expect(routeMessage("What should I do with my day?", "routine").agent).toBe("routine");
+    expect(routeMessage("Tell me something interesting").confidence).toBe("central");
+  });
+  it("rejects unknown agent identifiers", () => {
+    expect(validateAgentId("health")).toBe(true);
+    expect(validateAgentId("made-up-agent")).toBe(false);
+    expect(getAgentProfile("made-up-agent")).toBeNull();
+  });
+});
+
+import { buildPersonalIntelligence, feedbackForReply } from "../src/agents/intelligence";
+import { initial } from "../src/data";
+
+describe("Phase 3 personal intelligence", () => {
+  it("builds progress and recommendations from local records", () => {
+    const data = {
+      ...initial,
+      tasks: [{ ...task, done: true, completedOn: today() }],
+      goals: [{ id: "g1", title: "Learn a skill", area: "Career", progress: 0 }],
+      checkins: [{ date: today(), sleepHours: 6 }],
+    };
+    const result = buildPersonalIntelligence(data);
+    expect(result.progress.tasksCompletedThisWeek).toBe(1);
+    expect(result.progress.recentSleepAverageHours).toBe(6);
+    expect(result.insights.some(x => x.id === "goal-start")).toBe(true);
+    expect(result.insights.some(x => x.id === "sleep-pattern")).toBe(true);
+  });
+  it("keeps only the latest response feedback for a chat", () => {
+    const data = { ...initial, feedback: [{ chatId: "a", rating: "helpful" }, { chatId: "b", rating: "helpful" }] };
+    const next = feedbackForReply(data, "a", "not-helpful");
+    expect(next.filter(x => x.chatId === "a")).toHaveLength(1);
+    expect(next.find(x => x.chatId === "a")?.rating).toBe("not-helpful");
+  });
+});
+
+
+describe("Phase 3 data-group isolation", () => {
+  it("does not include health goals when only personal data is shared", () => {
+    const data = { ...initial, goals: [
+      { id: "h", title: "Health goal", area: "Health", progress: 10 },
+      { id: "p", title: "Personal goal", area: "Personal", progress: 10 },
+    ] };
+    const result = buildPersonalIntelligence(data, ["personal"]);
+    expect(result.progress.openGoals).toBe(1);
+    expect(result.nextActions).not.toContain("Start goal: Health goal");
+  });
+  it("includes health goals only when the health group is allowed", () => {
+    const data = { ...initial, goals: [{ id: "h", title: "Health goal", area: "Health", progress: 0 }] };
+    expect(buildPersonalIntelligence(data, ["health"]).progress.openGoals).toBe(1);
+    expect(buildPersonalIntelligence(data, ["personal"]).progress.openGoals).toBe(0);
+  });
+});
