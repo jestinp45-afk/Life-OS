@@ -4,6 +4,9 @@ import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
 import { buildPersonalIntelligence, feedbackForReply } from "./agents/intelligence";
+import { buildProactiveBrief } from "./agents/proactive";
+import { coordinateAgents } from "./agents/collaboration";
+import { buildCentralOrchestration } from "./agents/orchestration";
 import { askOnline, sharedGroups, GROUPS } from "./agents/online";
 import { buildPatterns } from "./patterns";
 import { authClient } from "./auth";
@@ -50,6 +53,7 @@ export default function App() {
   const [wake, setWake] = useState(0);
   const [memo, setMemo] = useState("");
   const intelligence = buildPersonalIntelligence(d);
+  const proactive = buildProactiveBrief(d);
 
   useEffect(() => save(d), [d]);
   // An unfinished form survives the auto-lock.
@@ -147,7 +151,25 @@ export default function App() {
         sentOnline = true;
       } else {
         suggestions = extract(msg);
-        reply = suggestions.length ? "I picked out these details. Add the correct ones and the agent will report back." : brainReply(msg, d);
+        const wantsCoordination = /coordinate|collaborat|across (my|all)|whole life|balanced plan|weekly plan|daily plan|workload/i.test(msg);
+        const wantsProactivePlan = /tomorrow|next seven days|next 7 days|schedule conflict|balanced plan|workload risk/i.test(msg);
+        if (suggestions.length) reply = "I picked out these details. Add the correct ones and the agent will report back.";
+        else if (wantsCoordination) {
+          const plan = coordinateAgents(d, msg, sharedGroups(d));
+          const proposals = plan.proposals.map(p => `• ${p.agentName} (${p.priority}): ${p.recommendation}\n  Why: ${p.rationale}`).join("\n");
+          const conflicts = plan.conflicts.map(c => `• ${c.description} Resolution: ${c.resolution}`).join("\n") || "• No cross-domain conflicts detected.";
+          reply = `Central Brain collaboration review\n\n${plan.summary}\n\nSpecialist proposals\n${proposals || "• No proposals from the currently permitted records."}\n\nConflicts\n${conflicts}\n\nGovernance\n${plan.governance.map(x => `• ${x}`).join("\n")}\n\nThese are recommendations only. No agent contacted another agent and no records were changed.`;
+        } else if (/orchestrat|prioriti[sz]e|central brain plan|make my plan|plan my day|plan my week/i.test(msg)) {
+          const plan = buildCentralOrchestration(d, msg, sharedGroups(d));
+          const chosen = plan.selected.map((x, i) => `${i + 1}. [${x.priority}] ${x.title} · ${x.date}${x.time ? ` ${x.time}` : ""}\n   ${x.reason}`).join("\n");
+          const deferred = plan.deferred.map(x => `• ${x.title} · ${x.date}`).join("\n") || "• None";
+          reply = `Central Brain coordinated plan\n\n${plan.summary}\n\nPriority review\n${chosen || "No permitted commitments found."}\n\nDeferred\n${deferred}\n\nConflicts\n${plan.conflicts.map(x => `• ${x}`).join("\n") || "• No conflicts detected."}\n\nSafeguards\n${plan.safeguards.map(x => `• ${x}`).join("\n")}\n\nThis is a review plan only. Nothing was changed.`;
+        } else if (wantsProactivePlan) {
+          const brief = buildProactiveBrief(d);
+          const signals = brief.signals.length ? brief.signals.map(x => `• ${x.title}: ${x.detail}`).join("\n") : "• No urgent conflicts were found in the records available.";
+          const steps = brief.tomorrow.suggestions.length ? brief.tomorrow.suggestions.map(x => `• ${x}`).join("\n") : "• No dated tasks or study deadlines are recorded for tomorrow.";
+          reply = `Proactive planning review\n\n${brief.summary}\n\nSignals\n${signals}\n\nTomorrow\n${brief.tomorrow.openTasks} open tasks · ${brief.tomorrow.studyDeadlines} study deadlines\n${steps}\n\nI have not changed your records. This is a local rules-based planning aid; check the dates and adjust anything that no longer applies.`;
+        } else reply = brainReply(msg, d);
       }
     } catch (e) {
       reply = `Online AI unavailable (${e instanceof Error ? e.message : e}). Offline answer:\n\n${brainReply(msg, d)}`;
@@ -411,6 +433,20 @@ export default function App() {
               <Report title="Daily report" rows={[`Tasks completed today: ${done.filter(x => doneOn(x) === today()).length}`, `Tasks open (incl. overdue): ${pending.filter(x => x.due <= today()).length}`, `Check-ins today: ${d.checkins.filter(x => x.date === today()).length}`, `Meals logged today: ${d.meals.filter(x => x.date === today()).length}`]} />
               <Report title="Weekly report" rows={[`Tasks completed: ${done.filter(x => doneOn(x) >= weekStart()).length}`, `Study items completed: ${d.study.filter(x => x.done && (x.completedOn || x.due) >= weekStart()).length}`, `Health check-ins: ${d.checkins.filter(x => x.date >= weekStart() && x.date <= today()).length}`, `Spent: ₹${total(d.expenses.filter(x => x.date >= weekStart() && x.date <= today()))}`]} />
               <Report title="Monthly report" rows={[`Income: ₹${total(d.income.filter(x => x.date?.startsWith(month)))}`, `Expenses: ₹${total(d.expenses.filter(x => x.date?.startsWith(month)))}`, `Tasks completed: ${done.filter(x => doneOn(x)?.startsWith(month)).length}`, `Goals: ${d.goals.length}`]} />
+            </div>
+            <h2>Proactive Intelligence · Next 7 Days</h2>
+            <div className="card">
+              <div className="between"><div><h3>Early warnings & planning signals</h3><p className="muted">{proactive.summary}</p></div><span className="ok">LOCAL ANALYSIS</span></div>
+              {proactive.signals.length ? proactive.signals.map(signal => <div className="list-row" key={signal.id}><span className="grow"><b>{signal.title}</b><small>{signal.area} · {signal.detail}</small></span><em className={signal.priority === "high" ? "high" : ""}>{signal.priority}</em></div>) : <p className="muted">No current warning signals. Add task dates, study deadlines and check-ins to improve planning coverage.</p>}
+              <h3>Tomorrow's preparation</h3>
+              <div className="list-row"><span className="grow">Open tasks</span><b>{proactive.tomorrow.openTasks}</b></div>
+              <div className="list-row"><span className="grow">Study deadlines</span><b>{proactive.tomorrow.studyDeadlines}</b></div>
+              {proactive.tomorrow.suggestions.length ? proactive.tomorrow.suggestions.map((item, i) => <div className="list-row" key={i}><span className="grow">{item}</span></div>) : <p className="muted">No dated items recorded for tomorrow.</p>}
+              <div className="actions" style={{marginTop:12}}>
+                <button className="secondary" disabled={busy} onClick={() => send("Prepare a balanced plan for tomorrow using my available tasks, study deadlines, recovery check-ins and priorities. Identify conflicts, explain assumptions and ask before changing anything.", { deep: true })}>Ask Central Brain to prepare tomorrow</button>
+                <button className="secondary" disabled={busy} onClick={() => send("Review the next seven days for schedule conflicts, deadline clusters and workload risks. Give me a practical plan without changing my records.", { deep: true })}>Review next 7 days</button>
+              </div>
+              <p className="muted">{proactive.limitations.join(" ")}</p>
             </div>
             <h2>Personal Intelligence</h2>
             <div className="grid">
