@@ -2,6 +2,10 @@ import { addDays, isToday, thisMonth, today } from "../dates";
 import { record } from "../extract";
 import { buildPatterns } from "../patterns";
 import type { Action, AgentId, Data, Group, Priority } from "../types";
+import { getAgentProfile, getAgentSources } from "./registry";
+import { routeMessage } from "./router";
+import { retrieveAgentKnowledge } from "./knowledge";
+import { buildPersonalIntelligence } from "./intelligence";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -90,19 +94,32 @@ export async function askOnline(data: Data, token: string, message: string, opti
   if (!base) throw Error("No AI server address was set when this app was built.");
   if (!token) throw Error("Sign in first.");
   const now = new Date();
+  const routed = routeMessage(message, options.agent);
+  const activeAgent = routed.agent || undefined;
+  const profile = getAgentProfile(activeAgent);
+  // Phase 2: retrieve evidence for the five first-wave specialist agents.
+  // The gateway enforces the source allowlist and returns citations with excerpts.
+  let knowledge: Awaited<ReturnType<typeof retrieveAgentKnowledge>> | null = null;
+  if (activeAgent && ["health", "diet", "study", "spiritual", "finance"].includes(activeAgent)) {
+    try { knowledge = await retrieveAgentKnowledge(base, token, activeAgent, message); }
+    catch (error) { knowledge = { agent: activeAgent, query: message, sources: [], notice: error instanceof Error ? error.message : "Knowledge retrieval unavailable" }; }
+  }
   const res = await fetch(`${base}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(90000),
     body: JSON.stringify({
       message,
-      agent: options.agent,
+      agent: activeAgent,
+      route: { confidence: routed.confidence, reason: routed.reason },
+      sourceIds: profile ? getAgentSources(profile.id).map(source => source.id) : [],
+      evidence: knowledge,
       deep: !!options.deep,
       now: `${now.toDateString()} ${now.toTimeString().slice(0, 5)} (${today()})`,
       style: { name: data.settings.name, ...data.settings.profile },
       memory: data.memory.slice(0, 30).map(m => cut(m.text)),
-      history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.every((g: Group) => sharedGroups(data, options.agent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
-      context: { ...buildContext(data, sharedGroups(data, options.agent)), surroundings: sharedGroups(data, options.agent).includes("personal") ? data.settings.sky : undefined },
+      history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.every((g: Group) => sharedGroups(data, activeAgent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
+      context: { ...buildContext(data, sharedGroups(data, activeAgent)), personalIntelligence: buildPersonalIntelligence(data, sharedGroups(data, activeAgent)), surroundings: sharedGroups(data, activeAgent).includes("personal") ? data.settings.sky : undefined },
     }),
   });
   const body = await res.json().catch(() => ({}));

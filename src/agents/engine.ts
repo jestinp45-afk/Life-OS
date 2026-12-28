@@ -2,6 +2,7 @@
 import { AGENTS } from "../data";
 import { addDays, isToday, thisMonth, toDateTime, today } from "../dates";
 import { buildPatterns } from "../patterns";
+import { buildPersonalIntelligence } from "./intelligence";
 import { total as sum } from "../util";
 import type { AgentId, Data, Finding, Priority, Run } from "../types";
 
@@ -181,6 +182,12 @@ export function brainReply(message: string, data: Data): string {
       `Water today: ${data.log.filter(l => l.kind === "water" && l.date === today()).length}. Unposted drafts: ${data.log.filter(l => l.kind === "post" && !l.posted).length}.`,
       data.settings.sky ? `Last weather check: ${data.settings.sky}` : "Weather: not checked yet.",
     ].filter(Boolean).join("\n");
+  }
+  if (/personal intelligence|adaptive plan|my progress|analyse my patterns|analyze my patterns/.test(m)) {
+    const intelligence = buildPersonalIntelligence(data);
+    const lines = intelligence.insights.map(x => `• ${x.title}: ${x.detail}`);
+    return [`This is based on the information you have logged on this device.`, `This week: ${intelligence.progress.tasksCompletedThisWeek} tasks and ${intelligence.progress.studyItemsCompletedThisWeek} study items completed.`, ...lines, intelligence.nextActions.length ? `
+Suggested next steps:\n${intelligence.nextActions.map(x => `• ${x}`).join("\n")}` : "Add a few check-ins, tasks or goal updates to make future recommendations more useful."].join("\n");
   }
   if (/pattern|analy/.test(m)) {
     const patterns = buildPatterns(data);
