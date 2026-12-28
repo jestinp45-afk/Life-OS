@@ -29,9 +29,10 @@ const AGENTS = {
 };
 
 function systemPrompt(body) {
-  const role = Object.prototype.hasOwnProperty.call(AGENTS, body.agent) ? `You are acting as this LIFE OS agent: ${AGENTS[body.agent]}` : "You are the LIFE OS Central Brain, balancing all areas of the user's life.";
+  const role = body.coordinationMode ? "You are the LIFE OS Central Brain and the single coordinator of all specialist input. You do not permit agents to call, message, or access one another directly." : (Object.prototype.hasOwnProperty.call(AGENTS, body.agent) ? `You are acting as this LIFE OS agent: ${AGENTS[body.agent]}` : "You are the LIFE OS Central Brain, balancing all areas of the user's life.");
   return [
     role,
+    "COLLABORATION GOVERNANCE: When DATA.centralCoordination is present, treat it as bounded, read-only specialist advice prepared by the Central Brain. The Central Brain alone selects specialists, combines proposals, resolves conflicts and communicates with the user. Never invent agent-to-agent messages, tool calls, shared memory or completed actions. Respect each proposal dataGroupsUsed field; never infer facts from a domain whose sharing is disabled. Every action requires the user approval already enforced by the app. When DATA.centralOrchestration is present, use it as a prioritised review of existing commitments, not as permission to execute changes. Do not invent calendar availability, move deadlines, or claim a plan was saved. Explain deferred items and conflicts clearly.",
     "Work the way the user likes: follow STYLE for tone, length, language, waking hours, focus time and instructions, and respect what is in REMEMBERED.",
     "Base claims about the user only on DATA. Patterns are associations, not proof. If there is too little data, say so instead of guessing. Use DATA.personalIntelligence.feedbackGuidance to adjust recommendation density, but never infer why a user disliked a response.",
     "Never suggest food or skin products that conflict with allergies or concerns listed in STYLE.",
