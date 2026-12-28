@@ -3,6 +3,8 @@ import { AGENTS } from "../data";
 import { addDays, isToday, thisMonth, toDateTime, today } from "../dates";
 import { buildPatterns } from "../patterns";
 import { buildPersonalIntelligence } from "./intelligence";
+import { searchMemories } from "../memory";
+import { buildAdaptiveSummary } from "../adaptive";
 import { total as sum } from "../util";
 import type { AgentId, Data, Finding, Priority, Run } from "../types";
 
@@ -170,6 +172,21 @@ export function brainReply(message: string, data: Data): string {
   const pick = (ids: AgentId[]) => runAll(data, ids).flatMap(r => r.findings).sort(byPriority);
   const list = (items: Finding[]) => items.slice(0, 5).map(f => `• ${f.title}: ${f.detail}`).join("\n");
 
+  // Handle natural variations such as "What do you remember about my goal?"
+  // Strip conversational filler before searching so the meaningful topic remains.
+  if (/\b(memory|memories|remember|recall)\b/.test(m) && /\b(what|show|find|saved|my|about|remember|recall)\b/.test(m)) {
+    const query = message
+      .replace(/\b(what|do|you|can|could|please|show|find|me|my|about|remember|recall|saved|memory|memories|the|a|an|of)\b/ig, " ")
+      .replace(/[^a-z0-9]+/ig, " ")
+      .trim();
+    let memories = searchMemories(data.memory || [], query, 10);
+    // If the request is broad, show recent saved memories rather than falling
+    // through to the generic offline response.
+    if (!memories.length && !query) memories = searchMemories(data.memory || [], "", 10);
+    return memories.length
+      ? `Your matching saved memories (stored locally):\n${memories.map(x => `• [${x.category} · ${x.scope}] ${x.text}`).join("\n")}`
+      : "I could not find a matching saved memory. You can add or search memories in Settings.";
+  }
   if (/\b(my update|update me|briefing)\b/.test(m)) {
     const tasks = data.tasks.filter(t => !t.done && t.due <= today()).sort((a, b) => RANK[a.priority] - RANK[b.priority]);
     const month = (rows: any[]) => sum(rows.filter(x => x.date?.startsWith(thisMonth())));
@@ -203,7 +220,10 @@ Suggested next steps:\n${intelligence.nextActions.map(x => `• ${x}`).join("\n"
     const tasks = data.tasks.filter(t => !t.done && t.due <= today()).sort((a, b) => RANK[a.priority] - RANK[b.priority] || a.time.localeCompare(b.time));
     const plan = tasks.slice(0, 6).map((t, i) => `${i + 1}. ${t.title} (${t.due < today() ? "overdue" : t.time}, ${t.priority})`).join("\n");
     const extra = pick(["study", "sleep", "medication"]);
-    return (plan ? `Suggested order:\n${plan}` : "No open tasks for today. Add one in My Day.") + (extra.length ? `\n\nAlso note:\n${list(extra)}` : "");
+    const adaptive = data.settings.adaptiveEnabled === false ? [] : buildAdaptiveSummary(data).observations;
+    return (plan ? `Suggested order:\n${plan}` : "No open tasks for today. Add one in My Day.")
+      + (extra.length ? `\n\nAlso note:\n${list(extra)}` : "")
+      + (adaptive.length ? `\n\nPersonal pattern clues (based only on your logged records):\n${adaptive.slice(0, 3).map(x => `• ${x}`).join("\n")}` : "");
   }
   const topics: [RegExp, AgentId[]][] = [
     [/study|sleep|exam|assignment/, ["study", "sleep", "routine"]],
