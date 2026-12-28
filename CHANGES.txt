@@ -17,3 +17,12 @@ Includes all earlier updates. Copy into the repository root, keeping folders; yo
   src/data.ts
   src/styles.css
   src/extract.ts
+
+Phase 2: added authenticated external knowledge retrieval for Health, Diet, Study, Spiritual Growth and Finance agents. Sources include PubMed/NCBI, OpenAlex, public-domain KJV passage lookup, and official RBI/SEBI public pages. Responses include evidence references and source URLs; retrieval failures are disclosed rather than fabricated. No personal app records are sent to source providers.
+
+Phase 3 — Personal Intelligence
+- Added cross-domain personal intelligence summary from local progress, goals, profile preferences and recent check-ins.
+- Added adaptive insights and next-step suggestions in Reports.
+- Added Helpful / Not helpful feedback controls for assistant replies; feedback remains local and is capped.
+- Passed structured intelligence context to online Central Brain while preserving existing agent data permissions and exclusions.
+- Added offline Central Brain personal intelligence / adaptive plan response.

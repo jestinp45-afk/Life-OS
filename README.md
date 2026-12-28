@@ -4,7 +4,7 @@ A local-first personal life management app built with React, TypeScript, Vite an
 
 ## Included screens
 - AI Central Brain: main conversation, local coordination, daily snapshot and coordinated recommendations.
-- AI Agents: all 16 specialised agents, individual runs, activity history, filters and findings.
+- AI Agents: all 17 specialised agents, individual runs, activity history, filters and findings.
 - My Day: timetable, tasks, priorities, routines and habit tracking.
 - Health: health check-ins, diet/meal log, sleep, medication reminders and skincare notes.
 - Finance: income, expenses, monthly totals and savings goals.
@@ -15,7 +15,7 @@ A local-first personal life management app built with React, TypeScript, Vite an
 - Reports: daily, weekly and monthly snapshots.
 - Settings & Privacy: AI mode, data-sharing consent, notifications preference, theme, profile, JSON backup/restore and clear-data controls.
 
-## 16 agents
+## 17 agents
 Routine & Planner; Health & Fitness; Medication Reminder; Diet & Nutrition; Sleep Intelligence; Mental Wellness; Finance & Budget; Study & Assignments; Career & Skills; Spiritual Growth; Relationships; Skin Care; Market Research; Digital Wellbeing & Social; Document Intelligence; Privacy & Security Guardian.
 
 ## Run
@@ -42,7 +42,7 @@ Journal entries, prayer notes and relationship reflections are never attached. A
 See `docs_AI_SETUP.md`.
 
 ## Signing key
-Add the GitHub Actions **secret** `DEBUG_KEYSTORE_BASE64` so that each new APK can update the installed app. Keep it private and do not commit it. This is a debug build; a store release needs a proper release key.
+The GitHub Actions workflow can build a first-install debug APK without extra secrets. To make later APK builds update an already-installed build, add the GitHub Actions secret `DEBUG_KEYSTORE_BASE64` containing a stable Android debug keystore encoded as base64. Keep it private and do not commit it. This is a debug build; a store release needs a proper release key.
 
 ## Limits
 - Data is stored unencrypted on the device; exported backups are unencrypted.
@@ -52,3 +52,21 @@ Add the GitHub Actions **secret** `DEBUG_KEYSTORE_BASE64` so that each new APK c
 
 ## Project structure
 `src/App.tsx` screens; `src/agents/` offline rules and online client; `src/patterns.ts` pattern analysis; `src/reminders.ts` notifications; `src/tasks.ts` repeating tasks; `src/storage.ts` data and backup; `Cloudflare-worker/` server; `supabase/` optional schema (not used by the app yet); `.github/workflows/main.yml` APK build.
+
+## Intelligence architecture (Phase 1)
+
+Phase 1 adds a typed registry for the existing specialised agents, a curated directory of external knowledge sources, conservative Central Brain topic routing, and server-side validation of agent IDs. See [docs_PHASE_1_ARCHITECTURE.md](docs_PHASE_1_ARCHITECTURE.md).
+
+The source directory is a planning/allow-list layer, not a claim that external sources are already connected. Retrieval, API adapters, scheduled ingestion and citations are Phase 2. The current source contains 17 agent IDs; all are preserved.
+
+The Cloudflare Worker exposes a read-only `GET /api/catalog` endpoint for service metadata. Existing authentication, account allow-list and rate-limiting protections remain required for `POST /api/chat`.
+
+
+
+## Phase 3 — Personal Intelligence
+
+Phase 3 adds a local-first intelligence layer to the Central Brain. It summarises weekly task and study progress, goal momentum and recent logged sleep, then surfaces practical next steps in Reports. It uses the existing profile preferences and pattern rules; it does not claim to predict outcomes or diagnose health conditions.
+
+Assistant replies now have Helpful / Not helpful feedback. Feedback is stored on-device (maximum 100 entries) and adjusts recommendation density. The online Central Brain receives a structured intelligence summary only from data groups enabled for the active agent; journal and prayer notes remain excluded.
+
+This phase is implemented in source. Run `npm install`, `npm test` and `npm run build` in an environment with dependencies available before deployment.
