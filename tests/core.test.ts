@@ -233,3 +233,40 @@ describe("Phases 8–10 local intelligence", () => {
     expect(resolveSpeechLanguage("", "ta-IN")).toBe("ta-IN");
   });
 });
+
+import { parseTaskRequest, detectTaskConflicts, goalToSubtasks, rescheduleOverdue } from "../src/automation";
+import { buildHealthSummary } from "../src/health";
+import { buildAnalytics, analyticsCsv } from "../src/analytics";
+
+describe("Phases 11–13 integrated local features", () => {
+  it("parses natural-language task requests and flags duplicates", () => {
+    const parsed = parseTaskRequest("Add urgent biology revision tomorrow at 6 pm")[0];
+    expect(parsed.title.toLowerCase()).toContain("biology revision");
+    expect(parsed.priority).toBe("urgent");
+    expect(parsed.time).toBe("18:00");
+    const existing = { ...task, title: parsed.title, due: parsed.due, time: parsed.time };
+    expect(detectTaskConflicts([existing], parsed)[0]?.kind).toBe("duplicate");
+  });
+  it("decomposes goals and only reschedules overdue open tasks", () => {
+    expect(goalToSubtasks("Finish course", "Study")).toHaveLength(3);
+    const overdue = { ...task, id: "old", due: "2020-01-01", done: false };
+    const completed = { ...task, id: "done", due: "2020-01-01", done: true };
+    const result = rescheduleOverdue([overdue, completed]);
+    expect(result.find(x=>x.id==="old")?.due).toBe(today());
+    expect(result.find(x=>x.id==="done")?.due).toBe("2020-01-01");
+  });
+  it("summarises health only from entered logs", () => {
+    const data = { ...initial, activityLogs: [{date:today(),minutes:25}], sleepLogs: [{date:today(),hours:7}], hydration: [{date:today(),glasses:2}] };
+    const summary = buildHealthSummary(data);
+    expect(summary.workoutMinutesThisWeek).toBe(25);
+    expect(summary.sleepAverageHours).toBe(7);
+    expect(summary.waterToday).toBe(2);
+  });
+  it("builds period analytics and CSV from stored data", () => {
+    const data = { ...initial, tasks: [{...task,done:true,completedOn:today()}], activityLogs: [{date:today(),minutes:30}] };
+    const report = buildAnalytics(data,"daily");
+    expect(report.tasksCompleted).toBe(1);
+    expect(report.activityMinutes).toBe(30);
+    expect(analyticsCsv(data,"daily")).toContain('"Tasks completed","1"');
+  });
+});
