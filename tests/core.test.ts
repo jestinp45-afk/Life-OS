@@ -73,7 +73,7 @@ describe("agent intelligence foundation", () => {
 });
 
 import { buildPersonalIntelligence, feedbackForReply } from "../src/agents/intelligence";
-import { initial } from "../src/data";
+import { initial, NAV, AGENTS } from "../src/data";
 
 describe("Phase 3 personal intelligence", () => {
   it("builds progress and recommendations from local records", () => {
@@ -234,7 +234,7 @@ describe("Phases 8–10 local intelligence", () => {
   });
 });
 
-import { parseTaskRequest, detectTaskConflicts, goalToSubtasks, rescheduleOverdue } from "../src/automation";
+import { parseTaskRequest, detectTaskConflicts, goalToSubtasks, rescheduleOverdue, runAutomationRules } from "../src/automation";
 import { buildHealthSummary } from "../src/health";
 import { buildAnalytics, analyticsCsv } from "../src/analytics";
 
@@ -256,17 +256,60 @@ describe("Phases 11–13 integrated local features", () => {
     expect(result.find(x=>x.id==="done")?.due).toBe("2020-01-01");
   });
   it("summarises health only from entered logs", () => {
-    const data = { ...initial, activityLogs: [{date:today(),minutes:25}], sleepLogs: [{date:today(),hours:7}], hydration: [{date:today(),glasses:2}] };
+    const data = { ...initial, activityLogs: [{date:today(),minutes:25}], sleepLogs: [{date:today(),hours:7,quality:"Good"}], hydration: [{date:today(),glasses:2}] };
     const summary = buildHealthSummary(data);
     expect(summary.workoutMinutesThisWeek).toBe(25);
     expect(summary.sleepAverageHours).toBe(7);
+    expect(summary.sleepQualityEntries).toBe(1);
     expect(summary.waterToday).toBe(2);
   });
+  it("uses the latest detailed sleep entry once per date instead of duplicating legacy check-ins", () => {
+    const data = { ...initial, checkins: [{date:today(),sleepHours:5}], sleepLogs: [{date:today(),hours:7,quality:"Good"},{date:today(),hours:6,quality:"Poor"}] };
+    const summary = buildHealthSummary(data);
+    const report = buildAnalytics(data,"daily");
+    expect(summary.sleepAverageHours).toBe(7);
+    expect(summary.sleepQualityEntries).toBe(1);
+    expect(report.sleepAverageHours).toBe(7);
+    expect(report.sleepQualityEntries).toBe(1);
+  });
   it("builds period analytics and CSV from stored data", () => {
-    const data = { ...initial, tasks: [{...task,done:true,completedOn:today()}], activityLogs: [{date:today(),minutes:30}] };
+    const data = { ...initial, tasks: [{...task,done:true,completedOn:today()}], activityLogs: [{date:today(),minutes:30}], sleepLogs: [{date:today(),hours:7,quality:"Good"}] };
     const report = buildAnalytics(data,"daily");
     expect(report.tasksCompleted).toBe(1);
     expect(report.activityMinutes).toBe(30);
+    expect(report.sleepAverageHours).toBe(7);
+    expect(report.sleepQualityEntries).toBe(1);
     expect(analyticsCsv(data,"daily")).toContain('"Tasks completed","1"');
+  });
+});
+
+
+describe("integrated workspace safeguards", () => {
+  it("keeps exactly five unique primary destinations and all 17 agents unique", () => {
+    expect(NAV).toHaveLength(5);
+    expect(new Set(NAV.map(([id]) => id)).size).toBe(5);
+    expect(AGENTS).toHaveLength(17);
+    expect(new Set(AGENTS.map(agent => agent.id)).size).toBe(17);
+  });
+
+  it("creates overdue approval requests once per day without changing due dates", () => {
+    const overdue = { ...task, id: "overdue-a", due: addDays(today(), -2), done: false };
+    const data = { ...initial, tasks: [overdue], automationRules: [{ id: "rule-a", name: "Review overdue", trigger: "overdue", enabled: true }] };
+    const first = runAutomationRules(data);
+    expect(first.events).toHaveLength(1);
+    expect(first.events[0].status).toBe("suggested");
+    expect(first.tasks[0].due).toBe(overdue.due);
+    const second = runAutomationRules({ ...data, tasks: first.tasks });
+    expect(second.events).toHaveLength(0);
+  });
+
+  it("exports analytics using hydration and meal records without inventing missing values", () => {
+    const data = { ...initial, hydration: [{ id: "w1", date: today(), glasses: 3 }], meals: [{ id: "m1", date: today(), name: "Lunch" }] };
+    const report = buildAnalytics(data, "daily");
+    expect(report.hydrationGlasses).toBe(3);
+    expect(report.mealsLogged).toBe(1);
+    expect(report.sleepAverageHours).toBeNull();
+    expect(report.sleepQualityEntries).toBe(0);
+    expect(analyticsCsv(data, "daily")).toContain("Hydration glasses logged");
   });
 });
