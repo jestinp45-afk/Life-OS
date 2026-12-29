@@ -205,6 +205,7 @@ import { createMemory, searchMemories, normaliseMemory } from "../src/memory";
 import { buildAdaptiveSummary } from "../src/adaptive";
 import { resolveSpeechLanguage } from "../src/voice";
 import { brainReply } from "../src/agents/engine";
+import { buildMemoryContext, buildConversationContinuity, classifyKnowledge } from "../src/agents/memory";
 
 describe("Phases 8–10 local intelligence", () => {
   it("creates, normalises and searches private/shareable memories", () => {
@@ -212,6 +213,29 @@ describe("Phases 8–10 local intelligence", () => {
     expect(normaliseMemory(saved).scope).toBe("private");
     expect(searchMemories([saved], "morning study")[0]?.id).toBe(saved.id);
     expect(normaliseMemory({ text: "legacy memory" }).scope).toBe("private");
+  });
+  it("distinguishes known, inferred and unknown information", () => {
+    expect(classifyKnowledge("I prefer mornings", "user").status).toBe("known");
+    expect(classifyKnowledge("Often studies in the morning", "pattern").status).toBe("inferred");
+    expect(classifyKnowledge("", "assistant").status).toBe("unknown");
+  });
+  it("never sends private or sensitive memories to online context", () => {
+    const data = { ...initial, memory: [
+      { id: "private", text: "My private study goal", category: "goal", scope: "private" },
+      { id: "sensitive", text: "Sensitive study information", category: "other", scope: "shareable", sensitive: true },
+      { id: "share", text: "I prefer morning study sessions", category: "preference", scope: "shareable" },
+    ] };
+    const context = buildMemoryContext(data, "morning study", ["personal"]);
+    expect(context.known.map(x => x.text)).toEqual(["I prefer morning study sessions"]);
+    expect(JSON.stringify(context)).not.toContain("Sensitive study information");
+    expect(JSON.stringify(context)).not.toContain("My private study goal");
+  });
+  it("reuses only explicitly shared conversation turns", () => {
+    const data = { ...initial, chats: [
+      { role: "user", content: "shared question", shared: ["online-chat", "personal"] },
+      { role: "user", content: "private question", shared: [] },
+    ] };
+    expect(buildConversationContinuity(data, ["personal"]).map(x => x.content)).toEqual(["shared question"]);
   });
   it("lets the local Central Brain retrieve a saved memory on request", () => {
     const data = { ...initial, memory: [{ id: "m1", text: "My long-term goal is to become a nurse", category: "goal", scope: "private", createdAt: new Date().toISOString() }] };
