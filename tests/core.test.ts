@@ -4,6 +4,9 @@ import { toggleTask } from "../src/tasks";
 import { total } from "../src/util";
 import { extract } from "../src/extract";
 import { detectSpeechLanguage, resolveSpeechLanguage } from "../src/voice";
+import { initial } from "../src/data";
+import { buildProactiveConversation, buildProactiveDashboard } from "../src/agents/proactive";
+import { buildReminders, reminderId } from "../src/reminders";
 import type { Task } from "../src/types";
 
 const task: Task = { id: "a", title: "t", area: "Personal", due: today(), time: "09:00", priority: "normal", done: false, repeat: "Daily" };
@@ -350,5 +353,61 @@ describe("Phase 1 voice language handling", () => {
     expect(resolveSpeechLanguage("Tamil")).toBe("ta-IN");
     expect(resolveSpeechLanguage("Hindi")).toBe("hi-IN");
     expect(resolveSpeechLanguage("Auto detect", "ml-IN")).toBe("ml-IN");
+  });
+});
+
+
+describe("Phase 3 proactive intelligence", () => {
+  it("creates morning, evening and weekly guided check-ins from recorded data", () => {
+    const data = { ...initial, tasks: [{ ...task, title: "Prepare assignment", due: today() }] };
+    expect(buildProactiveConversation(data, "morning")).toContain("Prepare assignment");
+    expect(buildProactiveConversation(data, "evening")).toContain("unfinished");
+    expect(buildProactiveConversation(data, "weekly")).toContain("weekly life review");
+  });
+  it("summarises recorded progress without inventing completed tasks", () => {
+    const dashboard = buildProactiveDashboard({ ...initial, tasks: [{ ...task, done: true, completedOn: today() }] });
+    expect(dashboard.doneToday).toBe(1);
+    expect(dashboard.openToday).toBe(0);
+  });
+  it("schedules morning, evening and weekly notifications when enabled", () => {
+    const reminders = buildReminders(initial, new Date("2026-12-29T06:00:00"));
+    expect(reminders.find(x => x.id === reminderId("proactive:morning"))?.extra?.proactiveKind).toBe("morning");
+    expect(reminders.find(x => x.id === reminderId("proactive:evening"))?.extra?.proactiveKind).toBe("evening");
+    expect(reminders.find(x => x.id === reminderId("proactive:weekly"))?.extra?.proactiveKind).toBe("weekly");
+  });
+  it("does not schedule proactive notifications when disabled", () => {
+    const reminders = buildReminders({ ...initial, settings: { ...initial.settings, proactiveEnabled: false } }, new Date("2026-12-29T06:00:00"));
+    expect(reminders.some(x => x.extra?.proactiveKind)).toBe(false);
+  });
+});
+
+import { classifyLifeAction, proposeLifeAction, executeLifeAction, undoLifeAction } from "../src/autonomy";
+
+describe("Phase 4 permission-controlled life actions", () => {
+  it("classifies routine task creation as autonomous and sensitive actions as prohibited", () => {
+    expect(classifyLifeAction("task.create").level).toBe("autonomous");
+    expect(classifyLifeAction("make a payment", "transfer money").level).toBe("prohibited");
+    expect(classifyLifeAction("change medication", "change dosage").level).toBe("prohibited");
+  });
+  it("executes a local task action and supports undo", () => {
+    const action = proposeLifeAction("task.create", { title: "Revise biology", due: today() });
+    const next = executeLifeAction(initial, action, false);
+    expect(next.tasks.some(x => x.title === "Revise biology")).toBe(true);
+    expect(next.actionHistory).toHaveLength(1);
+    const restored = undoLifeAction(next, next.actionHistory[0].id);
+    expect(restored.tasks.some(x => x.title === "Revise biology")).toBe(false);
+    expect(restored.actionHistory[0].undoneAt).toBeTruthy();
+  });
+  it("requires approval for restricted changes", () => {
+    const action = proposeLifeAction("goal.create", { title: "Learn Python", area: "Career" });
+    expect(() => executeLifeAction(initial, action, false)).toThrow(/approval/i);
+    const next = executeLifeAction(initial, action, true);
+    expect(next.goals.some((x: any) => x.title === "Learn Python")).toBe(true);
+  });
+  it("blocks unsupported or prohibited actions without mutating data", () => {
+    const action = proposeLifeAction("payment.send", { title: "Send money" });
+    expect(action.status).toBe("blocked");
+    expect(() => executeLifeAction(initial, action, true)).toThrow();
+    expect(initial.tasks).toHaveLength(2);
   });
 });
