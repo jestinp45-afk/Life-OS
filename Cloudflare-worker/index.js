@@ -191,7 +191,7 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { headers: cors });
     const path = new URL(req.url).pathname;
     if (path === "/health" && req.method === "GET") return out({ ok: true, service: "life-os-ai-gateway", auth: "required" });
-    if (path === "/api/catalog" && req.method === "GET") return out({ ok: true, version: 1, agents: Object.keys(AGENTS), knowledgeRetrieval: "phase-2-enabled-for-health-diet-study-spiritual-finance", externalActions: "user-approval-required" });
+    if (path === "/api/catalog" && req.method === "GET") return out({ ok: true, version: 1, agents: Object.keys(AGENTS), knowledgeRetrieval: "enabled-for-health-diet-study-spiritual-finance", externalActions: "user-approval-required" });
     if (!["/api/chat", "/api/knowledge/search"].includes(path) || req.method !== "POST") return out({ error: "Not found" }, 404);
 
     const auth = req.headers.get("Authorization") || "";
