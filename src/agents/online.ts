@@ -101,7 +101,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
   // A cross-domain request belongs to the Central Brain, not whichever specialist keyword matched first.
   const activeAgent = coordinationMode ? undefined : (routed.agent || undefined);
   const profile = getAgentProfile(activeAgent);
-  // Phase 2: retrieve evidence for the five first-wave specialist agents.
+  // Retrieve source evidence for supported specialist agents.
   // The gateway enforces the source allowlist and returns citations with excerpts.
   let knowledge: Awaited<ReturnType<typeof retrieveAgentKnowledge>> | null = null;
   if (activeAgent && ["health", "diet", "study", "spiritual", "finance"].includes(activeAgent)) {
@@ -121,9 +121,20 @@ export async function askOnline(data: Data, token: string, message: string, opti
       evidence: knowledge,
       deep: !!options.deep,
       now: `${now.toDateString()} ${now.toTimeString().slice(0, 5)} (${today()})`,
-      style: { name: data.settings.name, ...data.settings.profile },
-      memory: data.memory.slice(0, 30).map(m => cut(m.text)),
-      history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.every((g: Group) => sharedGroups(data, activeAgent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
+      style: {
+        tone: data.settings.profile.tone,
+        length: data.settings.profile.length,
+        language: data.settings.profile.language,
+        ...(sharedGroups(data, activeAgent).includes("personal") ? { about: cut(data.settings.profile.about, 500), goals: cut(data.settings.profile.goals, 500), routine: cut(data.settings.profile.routine, 500), instructions: cut(data.settings.profile.instructions, 500), name: cut(data.settings.name, 80) } : {}),
+      },
+      // Only memories explicitly marked shareable are eligible for remote context.
+      // Legacy memories without a scope are treated as private.
+      memory: sharedGroups(data, activeAgent).includes("personal")
+        ? data.memory.filter(m => m?.scope === "shareable").slice(0, 30).map(m => cut(m.text))
+        : [],
+      // Only messages created while the relevant data groups were explicitly shared
+      // can be reused as remote conversation history.
+      history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.includes("online-chat") && c.shared.every((g: Group | "online-chat") => g === "online-chat" || sharedGroups(data, activeAgent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
       context: { ...buildContext(data, sharedGroups(data, activeAgent)), personalIntelligence: buildPersonalIntelligence(data, sharedGroups(data, activeAgent)), centralCoordination: coordinateAgents(data, message, sharedGroups(data, activeAgent)), centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, sharedGroups(data, activeAgent)) : undefined, surroundings: sharedGroups(data, activeAgent).includes("personal") ? data.settings.sky : undefined },
     }),
   });

@@ -1,7 +1,7 @@
 import type { AgentId, Data, Group } from "../types";
 import { AGENT_REGISTRY, getAgentProfile } from "./registry";
 
-/** Phase 5 collaboration contract: specialists are read-only advisors. Only the Central Brain
+/** Collaboration contract: specialists are read-only advisors. Only the Central Brain
  * selects participants, supplies permission-scoped summaries, resolves conflicts and presents
  * proposals. Agents never invoke or message one another. */
 export type CollaborationProposal = {

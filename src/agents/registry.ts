@@ -13,7 +13,7 @@ export type AgentProfile = {
   capabilities: string[];
 };
 
-// Curated source directory. Phase 2 retrieval is enabled through the authenticated
+// Curated source directory. Knowledge retrieval is enabled through the authenticated
 // Cloudflare gateway for health, diet, study, spiritual and finance agents. Other
 // entries remain a verified-source directory until their later integration phase.
 export const KNOWLEDGE_SOURCES: KnowledgeSource[] = [
@@ -34,7 +34,7 @@ export const KNOWLEDGE_SOURCES: KnowledgeSource[] = [
   {id:"mit-ocw",name:"MIT OpenCourseWare",url:"https://ocw.mit.edu/",kind:"education",agents:["study"],description:"Open course materials and learning resources.",access:"public-web",update:"on-demand"},
   {id:"un-careers",name:"United Nations",url:"https://www.un.org/en/",kind:"official",agents:["career"],description:"UN programmes, institutions and career information.",access:"public-web",update:"on-demand"},
   {id:"ilo",name:"International Labour Organization",url:"https://www.ilo.org/",kind:"official",agents:["career"],description:"Labour-market, employment and skills resources.",access:"public-web",update:"on-demand"},
-  {id:"biblegateway",name:"Bible Gateway",url:"https://www.biblegateway.com/",kind:"reference",agents:["spiritual"],description:"Bible text reference; Phase 2 retrieves explicit KJV passage references from a public-domain text endpoint. Malayalam translation retrieval remains a later integration.",access:"public-web",update:"on-demand"},
+  {id:"biblegateway",name:"Bible Gateway",url:"https://www.biblegateway.com/",kind:"reference",agents:["spiritual"],description:"Public-domain KJV text lookup for explicit passage references. Malayalam translation retrieval is not currently connected.",access:"public-web",update:"on-demand"},
   {id:"youversion",name:"YouVersion Bible",url:"https://www.bible.com/",kind:"reference",agents:["spiritual"],description:"Bible reading and devotional reference.",access:"public-web",update:"on-demand"},
   {id:"blueletter",name:"Blue Letter Bible",url:"https://www.blueletterbible.org/",kind:"reference",agents:["spiritual"],description:"Bible study tools and language references.",access:"public-web",update:"on-demand"},
   {id:"gottman",name:"The Gottman Institute",url:"https://www.gottman.com/",kind:"education",agents:["relationships"],description:"Relationship and communication education.",access:"public-web",update:"on-demand"},

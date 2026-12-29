@@ -18,7 +18,7 @@ export type CentralOrchestration = {
 const rank = (p: string) => p === "urgent" || p === "high" ? 0 : p === "normal" ? 1 : 2;
 const validDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
-/** Phase 6: Central Brain orchestration. This is a read-only decision-support pass;
+/** Central Brain orchestration. This is a read-only decision-support pass;
  * it ranks existing commitments and specialist advice but never edits or schedules data. */
 export function buildCentralOrchestration(data: Data, request = "balanced daily plan", groups: Group[] = (Object.keys(data.settings.share) as Group[]).filter(g => data.settings.share[g]), startDate = today(), limit = 8): CentralOrchestration {
   const collaboration = coordinateAgents(data, request, groups);

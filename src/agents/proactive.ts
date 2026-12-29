@@ -26,7 +26,7 @@ const validDate = (value: unknown): value is string => typeof value === "string"
 const timeValue = (value: unknown) => typeof value === "string" && /^\d{1,2}:\d{2}$/.test(value) ? Number(value.split(":")[0]) * 60 + Number(value.split(":")[1]) : null;
 
 /**
- * Phase 4 local-first planning heuristics. This is a transparent rules engine,
+ * Local-first planning heuristics. This is a transparent rules engine,
  * not a trained predictive model. It never edits or schedules user records.
  */
 export function buildProactiveBrief(data: Data, startDate = today(), horizonDays = 7): ProactiveBrief {
