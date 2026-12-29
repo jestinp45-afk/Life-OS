@@ -21,7 +21,7 @@ import { total, uid } from "./util";
 import More from "./More";
 import type { Data, AgentId, Task, Action, Profile } from "./types";
 import { getWeather } from "./integrations";
-import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope } from "./memory";
+import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
 import LifeModules from "./LifeModules";
@@ -74,6 +74,8 @@ export default function App() {
   const [memo, setMemo] = useState("");
   const [memoCategory, setMemoCategory] = useState<MemoryCategory>("preference");
   const [memoScope, setMemoScope] = useState<MemoryScope>("private");
+  const [memoSensitive, setMemoSensitive] = useState(false);
+  const [memoPurpose, setMemoPurpose] = useState("");
   const [memorySearch, setMemorySearch] = useState("");
   const [integrationBusy, setIntegrationBusy] = useState(false);
   const [integrationStatus, setIntegrationStatus] = useState("");
@@ -267,7 +269,7 @@ export default function App() {
     if (chat?.actions?.find((x: Action) => x.id === action.id)?.status !== undefined) return a;
     const chats = a.chats.map(c => c.id === chatId ? { ...c, actions: c.actions.map((x: Action) => x.id === action.id ? { ...x, status: approve ? "added" : "skipped" } : x) } : c);
     if (!approve) return { ...a, chats };
-    if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text }, ...a.memory] };
+    if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text, category: "other", scope: "private", createdAt: new Date().toISOString(), origin: "assistant_suggested", certainty: "confirmed", sensitive: false, allowRemoteUse: false, confirmedAt: new Date().toISOString() }, ...a.memory] };
     if (action.type === "record") {
       const next = { ...a, chats, [action.list]: [{ id: uid(), ...action.data }, ...a[action.list]] };
       const found = runAll(next, [action.agent]).flatMap(r => r.findings).map(f => `${f.title}: ${f.detail}`).join("\n");
@@ -349,7 +351,7 @@ export default function App() {
   };
   const addMemory = () => {
     if (!memo.trim()) return;
-    patch({ memory: [createMemory(memo, memoCategory, memoScope), ...d.memory] }); setMemo("");
+    patch({ memory: [createMemory(memo, memoCategory, memoScope, { sensitive: memoSensitive, purpose: memoPurpose }), ...d.memory] }); setMemo(""); setMemoPurpose(""); setMemoSensitive(false);
   };
   const editMemory = (row: any) => {
     const next = prompt("Edit this memory", String(row.text || ""));
@@ -627,15 +629,17 @@ export default function App() {
             </div>
             <h2>Personal memory</h2>
             <div className="card settings">
-              <p className="muted">Memories are encrypted with your local vault. Private memories never enter AI context. Only memories explicitly marked Shareable can be retrieved for online AI, and only when Personal goals sharing is enabled.</p>
+              <p className="muted">Memories are encrypted with your local vault. Each memory records whether you stated it or confirmed an assistant suggestion. Inferred patterns are kept distinct from facts. Private and sensitive memories never enter online AI context. Shareable memories are used only when Personal goals sharing is enabled; the assistant must ask when information is uncertain or a new purpose is involved.</p>
               <form className="actions" onSubmit={e => { e.preventDefault(); addMemory(); }}>
                 <input placeholder="Add a preference, goal, routine or decision" value={memo} onChange={e => setMemo(e.target.value)} />
                 <select value={memoCategory} onChange={e => setMemoCategory(e.target.value as MemoryCategory)}><option value="preference">Preference</option><option value="goal">Goal</option><option value="routine">Routine</option><option value="project">Project</option><option value="decision">Decision</option><option value="other">Other</option></select>
                 <select value={memoScope} onChange={e => setMemoScope(e.target.value as MemoryScope)}><option value="private">Private</option><option value="shareable">Shareable with AI</option></select>
+                <input placeholder="Purpose (optional; e.g. study planning)" value={memoPurpose} onChange={e => setMemoPurpose(e.target.value.slice(0, 240))} />
+                <label className="checkline"><input type="checkbox" checked={memoSensitive} onChange={e => setMemoSensitive(e.target.checked)} /> Sensitive information · always local-only</label>
                 <button className="secondary">Remember</button>
               </form>
               <div className="row"><Search size={14}/><input className="grow" placeholder="Search your memories" value={memorySearch} onChange={e => setMemorySearch(e.target.value)} /></div>
-              {searchMemories(d.memory, memorySearch, 100).map(row => <div className="list-row" key={row.id}><span className="grow"><b>{row.category}</b> · {row.text}<small>{row.scope === "private" ? "Private · never sent to AI" : "Shareable · requires Personal sharing permission"}</small></span><button className="icon-btn" title="Edit memory" onClick={() => editMemory(row)}><Pencil size={13}/></button><button className="icon-btn" title="Delete memory" onClick={() => remove("memory", row.id)}><Trash2 size={13}/></button></div>)}
+              {searchMemories(d.memory, memorySearch, 100).map(row => <div className="list-row" key={row.id}><span className="grow"><b>{row.category}</b> · {row.text}<small>{memoryLabel(row)} · {row.sensitive ? "Sensitive · local only" : row.scope === "private" ? "Private · never sent to AI" : "Shareable · requires Personal sharing permission"}{row.purpose ? ` · Purpose: ${row.purpose}` : ""}</small></span><button className="icon-btn" title="Edit memory" onClick={() => editMemory(row)}><Pencil size={13}/></button><button className="icon-btn" title="Delete memory" onClick={() => remove("memory", row.id)}><Trash2 size={13}/></button></div>)}
               {!d.memory.length && <p className="muted">No memories saved yet.</p>}
             </div>
             <h2>Adaptive guidance</h2>

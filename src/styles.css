@@ -324,3 +324,7 @@ select option { color: var(--text); background: var(--panel); }
 .voice-speed { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
 .voice-speed select { min-width: 92px; width: auto; padding: 8px 10px; }
 .voice-status { margin: 4px 0 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+
+/* Phase 2 memory consent control */
+.checkline { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--muted); font-size: 12px; }
+.checkline input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 auto; accent-color: #8c76f5; }
