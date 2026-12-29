@@ -111,7 +111,9 @@ export function save(d: Data) {
   cache = d;
   const k = key, s = salt;
   if (!k) return;
-  queue = queue.then(async () => {
+  // Recover the serial queue after any prior failure so one rejected write
+  // cannot permanently prevent later saves.
+  queue = queue.catch(() => {}).then(async () => {
     try {
       const box = await seal(JSON.stringify(d), k, s);
       if (key !== k) return;
@@ -133,7 +135,9 @@ export function clearData() {
 export async function backup(d: Data) {
   const name = `life-os-backup-${today()}.json`;
   if (!key) throw Error("Unlock the app first");
-  const json = JSON.stringify(await seal(JSON.stringify(d), key, salt));
+  // Wait for pending encrypted writes before producing the portable snapshot.
+  await queue;
+  const json = JSON.stringify(await seal(JSON.stringify(normalize(d)), key, salt));
   if (Capacitor.isNativePlatform()) {
     expectAway();
     // Android's WebView ignores download links, so write a file and open the share sheet.
@@ -150,10 +154,15 @@ export async function backup(d: Data) {
 }
 
 export async function restore(f: File): Promise<Data> {
-  let d = JSON.parse(await f.text());
+  let d: any;
+  try { d = JSON.parse(await f.text()); } catch { throw Error("This file is not valid JSON."); }
   if (d?.v === 1 && d.data) {
     let k = d.salt === salt ? key : null;
-    if (!k) k = await deriveKey(window.prompt("Passphrase used for this backup") || "", d.salt);
+    if (!k) {
+      const pass = window.prompt("Passphrase used for this backup");
+      if (pass === null || !pass) throw Error("Restore cancelled: backup passphrase was not provided.");
+      k = await deriveKey(pass, d.salt);
+    }
     d = JSON.parse(await openBox(d as Box, k));
   }
   if (!d || typeof d !== "object" || !Array.isArray(d.tasks)) throw Error("Invalid LIFE OS backup");

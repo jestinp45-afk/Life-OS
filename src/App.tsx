@@ -24,6 +24,7 @@ import { getWeather } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceCapture, resolveSpeechLanguage } from "./voice";
+import Phase11to13 from "./Phase11to13";
 
 const icons: any = { more: Wallet, today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
@@ -449,6 +450,7 @@ export default function App() {
               <Report title="Weekly report" rows={[`Tasks completed: ${done.filter(x => doneOn(x) >= weekStart()).length}`, `Study items completed: ${d.study.filter(x => x.done && (x.completedOn || x.due) >= weekStart()).length}`, `Health check-ins: ${d.checkins.filter(x => x.date >= weekStart() && x.date <= today()).length}`, `Spent: ₹${total(d.expenses.filter(x => x.date >= weekStart() && x.date <= today()))}`]} />
               <Report title="Monthly report" rows={[`Income: ₹${total(d.income.filter(x => x.date?.startsWith(month)))}`, `Expenses: ₹${total(d.expenses.filter(x => x.date?.startsWith(month)))}`, `Tasks completed: ${done.filter(x => doneOn(x)?.startsWith(month)).length}`, `Goals: ${d.goals.length}`]} />
             </div>
+            <Phase11to13 d={d} setData={setData} notify={setToast} />
             <h2>Proactive Intelligence · Next 7 Days</h2>
             <div className="card">
               <div className="between"><div><h3>Early warnings & planning signals</h3><p className="muted">{proactive.summary}</p></div><span className="ok">LOCAL ANALYSIS</span></div>
