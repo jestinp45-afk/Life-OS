@@ -8,6 +8,7 @@ export type Reminder = {
   title: string;
   body: string;
   schedule: { at?: Date; on?: { weekday?: number; hour: number; minute: number }; allowWhileIdle: boolean };
+  extra?: Record<string, string>;
 };
 
 // The same item always gets the same notification id.
@@ -53,7 +54,21 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
   }
   const session = data.settings.session;
   if (session && session.end > now.getTime()) out.push({ id: reminderId("session"), title: "LIFE OS timer", body: "Time is up.", schedule: { at: new Date(session.end), allowWhileIdle: true } });
-  out.push({ id: reminderId("review"), title: "LIFE OS weekly review", body: "What worked, what didn't, what will you change?", schedule: { on: { weekday: 1, hour: 18, minute: 0 }, allowWhileIdle: true } });
+  const proactive = data.settings.proactiveEnabled !== false;
+  if (proactive) {
+    const clock = (value: string | undefined, fallback: string) => {
+      const raw = value || fallback;
+      const match = /^(\d{2}):(\d{2})$/.exec(raw);
+      return match ? { hour: Math.min(23, Number(match[1])), minute: Math.min(59, Number(match[2])) } : { hour: Number(fallback.slice(0, 2)), minute: Number(fallback.slice(3, 5)) };
+    };
+    const morning = clock(data.settings.morningTime, "07:30");
+    const evening = clock(data.settings.eveningTime, "20:30");
+    const weekly = clock(data.settings.weeklyTime, "18:00");
+    out.push({ id: reminderId("proactive:morning"), title: "LIFE OS · Morning check-in", body: "Let's check how you're feeling and choose today's priorities.", schedule: { on: { ...morning }, allowWhileIdle: true }, extra: { proactiveKind: "morning" } });
+    out.push({ id: reminderId("proactive:evening"), title: "LIFE OS · Evening review", body: "Let's review today, unfinished work and prepare tomorrow.", schedule: { on: { ...evening }, allowWhileIdle: true }, extra: { proactiveKind: "evening" } });
+    const weekday = Math.max(0, Math.min(6, Number(data.settings.weeklyDay ?? 0)));
+    out.push({ id: reminderId("proactive:weekly"), title: "LIFE OS · Weekly review", body: "Your weekly progress review and next-week priorities are ready.", schedule: { on: { weekday: weekday + 1, ...weekly }, allowWhileIdle: true }, extra: { proactiveKind: "weekly" } });
+  }
   for (const m of data.medications) {
     const refill = toDateTime(m.refill, "09:00");
     if (refill && refill > now) out.push({ id: reminderId("refill:" + m.id), title: "LIFE OS reminder", body: "A refill is due. Open the app.", schedule: { at: refill, allowWhileIdle: true } });

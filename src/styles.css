@@ -328,3 +328,43 @@ select option { color: var(--text); background: var(--panel); }
 /* Phase 2 memory consent control */
 .checkline { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--muted); font-size: 12px; }
 .checkline input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 auto; accent-color: #8c76f5; }
+
+
+/* Phase 3 — proactive engagement */
+.proactive-dashboard { margin: 18px 0 22px; }
+.proactive-dashboard h2 { display:flex; align-items:center; gap:8px; margin:0; }
+.proactive-dashboard .stats { margin:14px 0; }
+.proactive-schedule-fields { margin:12px 0; }
+.proactive-schedule-fields label { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.proactive-schedule-fields input, .proactive-schedule-fields select { width:100%; }
+@media (max-width:640px) { .proactive-schedule-fields { grid-template-columns:1fr 1fr; } }
+
+/* Phase 4 — controlled life-management workspace */
+.autonomy-workspace { display: grid; gap: 13px; }
+.autonomy-workspace .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin: 12px 0; }
+.autonomy-workspace .fields label { display: grid; gap: 6px; color: var(--muted); font-size: 10px; }
+.action-proposal { padding: 13px 0; border-top: 1px solid var(--border); }
+.action-proposal p { margin: 7px 0 10px; }
+.state-pill.warn { color: #f0c477; background: rgba(240,196,119,.11); }
+.state-pill.bad { color: #ff8b9c; background: rgba(255,110,130,.11); }
+.safety-note { border-color: rgba(240,196,119,.25); }
+.safety-note ul { margin: 10px 0 0; padding-left: 19px; color: var(--muted); font-size: 11px; line-height: 1.8; }
+@media (max-width: 650px) { .autonomy-workspace .fields { grid-template-columns: 1fr; } }
+
+/* Phase 5: official social-platform workspace */
+.social-workspace { display: grid; gap: 14px; max-width: 1100px; }
+.social-workspace .card { padding: 18px; }
+.social-workspace h2, .social-workspace h3 { margin: 0 0 8px; }
+.social-workspace p { line-height: 1.55; }
+.social-provider-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(230px,1fr)); gap: 12px; margin-top: 14px; }
+.social-provider { border: 1px solid var(--border); background: var(--surface-2,rgba(255,255,255,.025)); border-radius: 14px; padding: 14px; min-width: 0; }
+.social-provider p { color: var(--muted); font-size: 11px; min-height: 54px; }
+.social-provider small, .social-drafts small { color: var(--muted); font-size: 10px; }
+.social-workspace label { display: grid; gap: 6px; margin: 12px 0; color: var(--muted); font-size: 11px; }
+.social-workspace input, .social-workspace textarea, .social-workspace select { width: 100%; border: 1px solid var(--border); background: var(--surface-2,rgba(255,255,255,.04)); color: var(--text); border-radius: 10px; padding: 11px; font: inherit; font-size: 12px; }
+.social-status { padding: 10px 12px; border-radius: 10px; background: var(--surface-2,rgba(255,255,255,.04)); color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+.social-drafts { display: grid; gap: 10px; }
+.social-drafts article { border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+.social-drafts article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.social-workspace .danger { border: 1px solid rgba(230,90,90,.35); color: #e68a8a; background: transparent; border-radius: 9px; padding: 7px 10px; }
+@media(max-width:600px) { .social-workspace .card { padding: 14px; } .social-provider p { min-height: 0; } }

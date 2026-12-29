@@ -4,7 +4,7 @@ import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
 import { buildPersonalIntelligence, feedbackForReply } from "./agents/intelligence";
-import { buildProactiveBrief } from "./agents/proactive";
+import { buildProactiveBrief, buildProactiveConversation, buildProactiveDashboard, type ProactiveKind } from "./agents/proactive";
 import { coordinateAgents } from "./agents/collaboration";
 import { buildCentralOrchestration } from "./agents/orchestration";
 import { sharedGroups, GROUPS } from "./agents/online";
@@ -12,6 +12,7 @@ import { buildPatterns } from "./patterns";
 import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
 import { syncReminders } from "./reminders";
+import { LocalNotifications } from "@capacitor/local-notifications";
 import Coach from "./Coach";
 import { extract } from "./extract";
 import { FORMS, defaults, type Kind, type ListKey } from "./forms";
@@ -25,6 +26,8 @@ import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, typ
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
 import LifeModules from "./LifeModules";
+import AutonomousManagement from "./AutonomousManagement";
+import SocialMedia from "./SocialMedia";
 import { askOnline } from "./agents/online";
 import { hasAuthConfiguration, initAuth, signInWithEmail, signOutAccount, signUpWithEmail, subscribeToAuthChanges, getAuthSession, type AuthSession } from "./auth";
 import { uploadEncryptedCloudBackup, restoreEncryptedCloudBackup } from "./cloudSync";
@@ -33,13 +36,14 @@ const icons: any = { home: Home, intelligence: BrainCircuit, life: LayoutDashboa
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
 
 const LIFE_GROUPS: [string, string][] = [
-  ["plan", "Plan"], ["wellbeing", "Wellbeing"], ["growth", "Growth"], ["tools", "Tools"],
+  ["plan", "Plan"], ["wellbeing", "Wellbeing"], ["growth", "Growth"], ["manage", "Manage"], ["tools", "Tools"],
 ];
 const LIFE_SUBVIEWS: Record<string, [string, string][]> = {
   plan: [["planner", "Planner"], ["automation", "Automation"]],
   wellbeing: [["health", "Health"], ["personal", "Personal"], ["spiritual", "Spiritual"]],
   growth: [["learning", "Study & Career"], ["finance", "Finance"], ["research", "Research"]],
-  tools: [["tools", "Personal tools"]],
+  manage: [["management", "Life management"]],
+  tools: [["tools", "Personal tools"], ["social", "Social media"]],
 };
 const AGENT_AREAS = ["All", ...Array.from(new Set(AGENTS.map(a => a.area)))];
 
@@ -92,7 +96,7 @@ export default function App() {
   const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); };
   voiceRateRef.current = d.settings.voiceRate ?? 1;
   const intelligence = buildPersonalIntelligence(d);
-  const proactive = buildProactiveBrief(d);
+  const proactiveDashboard = buildProactiveDashboard(d);
 
   useEffect(() => {
     let active = true;
@@ -163,7 +167,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     syncReminders(d).then(problem => { if (problem) setToast(problem); });
-  }, [d.tasks, d.medications, d.settings.notifications, d.settings.session, day, wake]);
+  }, [d.tasks, d.medications, d.settings.notifications, d.settings.session, d.settings.proactiveEnabled, d.settings.morningTime, d.settings.eveningTime, d.settings.weeklyDay, d.settings.weeklyTime, day, wake]);
   useEffect(() => {
     if (!toast) return;
     const x = setTimeout(() => setToast(""), 3500);
@@ -261,6 +265,29 @@ export default function App() {
     setBusy(false);
     const nextVoiceTurn = voiceQueueRef.current.shift();
     if (nextVoiceTurn && voiceActiveRef.current) setTimeout(() => voiceSendRef.current(nextVoiceTurn, voiceLanguageRef.current), 0);
+  };
+
+  useEffect(() => {
+    let handle: { remove: () => Promise<void> } | null = null;
+    let alive = true;
+    LocalNotifications.addListener("localNotificationActionPerformed", event => {
+      const kind = event.notification.extra?.proactiveKind as ProactiveKind | undefined;
+      if (!kind || !["morning", "evening", "weekly"].includes(kind)) return;
+      const prompt = buildProactiveConversation(d, kind);
+      const label = kind === "morning" ? "Morning check-in" : kind === "evening" ? "Evening review" : "Weekly review";
+      setData(current => ({ ...current, proactiveHistory: [{ id: uid(), kind, label, status: "opened", createdAt: new Date().toISOString() }, ...(current.proactiveHistory || [])].slice(0, 100) }));
+      setPage("intelligence");
+      setIntelligenceView("brain");
+      setTimeout(() => { if (alive) void send(prompt); }, 150);
+    }).then(value => { if (alive) handle = value; else void value.remove(); }).catch(() => {});
+    return () => { alive = false; if (handle) void handle.remove(); };
+  }, [d, send]);
+
+  const startProactive = (kind: ProactiveKind) => {
+    const prompt = buildProactiveConversation(d, kind);
+    const label = kind === "morning" ? "Morning check-in" : kind === "evening" ? "Evening review" : "Weekly review";
+    setData(current => ({ ...current, proactiveHistory: [{ id: uid(), kind, label, status: "started", createdAt: new Date().toISOString() }, ...(current.proactiveHistory || [])].slice(0, 100) }));
+    void send(prompt);
   };
 
   // Nothing the AI suggests is saved until it is approved here.
@@ -481,6 +508,17 @@ export default function App() {
 
           {page === "intelligence" && intelligenceView === "brain" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
+            <section className="card proactive-dashboard">
+              <div className="between"><div><h2><Sparkles size={18}/> Proactive assistant</h2><p className="muted">Life-OS can check in, follow up and help prepare your next steps. Notifications open a guided conversation; records are not changed without approval.</p></div><span className={d.settings.proactiveEnabled !== false ? "state-pill good" : "state-pill"}>{d.settings.proactiveEnabled !== false ? "Enabled" : "Paused"}</span></div>
+              <div className="stats home-stats">{stat("Done today", proactiveDashboard.doneToday, "Tasks recorded complete")}{stat("Still due", proactiveDashboard.openToday, "Today's open tasks")}{stat("Overdue", proactiveDashboard.overdue, "Need review")}{stat("Study items", proactiveDashboard.studyOpen, "Still unfinished")}</div>
+              <div className="actions">
+                <button className="primary" disabled={busy} onClick={() => startProactive("morning")}>Morning check-in</button>
+                <button className="secondary" disabled={busy} onClick={() => startProactive("evening")}>Evening review</button>
+                <button className="secondary" disabled={busy} onClick={() => startProactive("weekly")}>Weekly review</button>
+              </div>
+              <p className="muted">Next scheduled prompts: {d.settings.morningTime || "07:30"} morning · {d.settings.eveningTime || "20:30"} evening · {(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d.settings.weeklyDay ?? 0])} {d.settings.weeklyTime || "18:00"} weekly. Device notifications must be enabled.</p>
+              {(d.proactiveHistory || []).slice(0, 3).map((item: any) => <div className="list-row" key={item.id}><span className="grow"><b>{item.label || item.kind}</b><small>{new Date(item.createdAt).toLocaleString()} · {item.status || "opened"}</small></span></div>)}
+            </section>
             <div className="brain card">
               <div className="between"><b><BrainCircuit /> Central Brain</b><span>{onlineActive ? "Authenticated online AI" : "Local assistant"}</span></div>
               {d.settings.online && <p className="muted">Shared with AI: {sharing.length ? sharing.join(", ") : "no saved data (choose in Settings)"}</p>}
@@ -613,7 +651,9 @@ export default function App() {
           </>}
 
           {page === "life" && lifeView === "automation" && <><div className="page-intro">{head("Automation Studio", "Smart task preparation, conflict checks and approval-controlled actions.")}</div><LifeModules d={d} setData={setData} notify={setToast} view="automation" /></>}
+          {page === "life" && lifeView === "management" && <><div className="page-intro">{head("Autonomous Life Management", "Prepare, approve, execute and recover local life-management actions. Sensitive and external actions remain protected.")}</div><AutonomousManagement d={d} setData={setData} notify={setToast} /></>}
           {page === "life" && lifeView === "tools" && <><div className="page-intro">{head("Personal tools", "Helpful calculators, notes and small utilities.")}</div><More d={d} setData={setData} show="all" /></>}
+          {page === "life" && lifeView === "social" && <><div className="page-intro">{head("Social media management", "Connect official platforms, organise content and approve external actions.")}</div><SocialMedia d={d} setData={setData} token={authSession?.access_token || ""} notify={setToast} /></>}
           {page === "insights" && <><div className="page-intro">{head("Life insights", "Understand your progress using the information you have recorded.")}</div><LifeModules d={d} setData={setData} notify={setToast} view="analytics" /></>}
 
           {page === "settings" && <>
@@ -661,7 +701,15 @@ export default function App() {
               <Setting title="Online AI mode" detail={!authSession ? "Sign in first. Local features remain available without an account." : !onlineWorkerReady ? "AI gateway URL is not configured in this build." : "Use the authenticated AI gateway. Only categories you explicitly enable below can be included."} value={onlineActive} change={v => { if (v && !authSession) { setToast("Sign in before enabling online mode."); return; } if (v && !onlineWorkerReady) { setToast("Configure VITE_AI_WORKER_URL before enabling online AI."); return; } settings({ online: v }); }} />
               {!onlineWorkerReady && <p className="muted">To enable online AI, configure VITE_AI_WORKER_URL for the deployed Cloudflare Worker. Authentication alone does not activate AI services.</p>}
               {GROUPS.map(([g, title, detail]) => <Setting key={g} title={`Share with AI: ${title}`} detail={detail} value={d.settings.share[g]} change={v => settings({ share: { ...d.settings.share, [g]: v } })} />)}
-              <Setting title="Notifications" detail="Task and medication reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
+              <Setting title="Notifications" detail="Task, medication and proactive check-in reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
+              <Setting title="Proactive assistant" detail="Schedule morning, evening and weekly check-ins. Disable this to stop proactive notifications without affecting task reminders." value={d.settings.proactiveEnabled !== false} change={v => settings({ proactiveEnabled: v })} />
+              <div className="fields proactive-schedule-fields">
+                <label>Morning check-in<input type="time" value={d.settings.morningTime || "07:30"} onChange={e => settings({ morningTime: e.target.value })} /></label>
+                <label>Evening review<input type="time" value={d.settings.eveningTime || "20:30"} onChange={e => settings({ eveningTime: e.target.value })} /></label>
+                <label>Weekly review day<select value={d.settings.weeklyDay ?? 0} onChange={e => settings({ weeklyDay: Number(e.target.value) })}>{["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, index) => <option key={name} value={index}>{name}</option>)}</select></label>
+                <label>Weekly review time<input type="time" value={d.settings.weeklyTime || "18:00"} onChange={e => settings({ weeklyTime: e.target.value })} /></label>
+              </div>
+              <p className="muted">Scheduled check-ins use Android notifications while the app is inactive. They do not activate the microphone or record in the background. Tap a notification to open its guided conversation.</p>
               <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => settings({ name: e.target.value })} /></div>
               <div className="row"><b>Appearance</b><select value={d.settings.theme} onChange={e => settings({ theme: e.target.value })}><option value="dark">Dark</option><option value="light">Light</option></select></div>
               <div className="row">
