@@ -9,6 +9,7 @@ export type Reminder = {
   body: string;
   schedule: { at?: Date; on?: { weekday?: number; hour: number; minute: number }; allowWhileIdle: boolean };
   extra?: Record<string, string>;
+  channelId?: string;
 };
 
 // The same item always gets the same notification id.
@@ -32,7 +33,7 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
     if (t.done || !t.remind) continue;
     const due = toDateTime(t.due, t.time);
     if (!due) continue;
-    const base = { title: "LIFE OS reminder", body: "A task is due. Open the app to see it." };
+    const base = { title: "LIFE OS reminder", body: "A task is due. Open the app to see it.", channelId: "life_os_reminders", extra: { kind: "task", taskId: t.id } };
     const step = t.repeat === "Daily" ? 1 : t.repeat === "Weekly" ? 7 : 0;
     if (!step) {
       if (due > now) out.push({ ...base, id: reminderId("task:" + t.id), schedule: { at: due, allowWhileIdle: true } });
@@ -53,7 +54,7 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
     }
   }
   const session = data.settings.session;
-  if (session && session.end > now.getTime()) out.push({ id: reminderId("session"), title: "LIFE OS timer", body: "Time is up.", schedule: { at: new Date(session.end), allowWhileIdle: true } });
+  if (session && session.end > now.getTime()) out.push({ id: reminderId("session"), title: "LIFE OS timer", body: "Time is up.", channelId: "life_os_reminders", extra: { kind: "timer" }, schedule: { at: new Date(session.end), allowWhileIdle: true } });
   const proactive = data.settings.proactiveEnabled !== false;
   if (proactive) {
     const clock = (value: string | undefined, fallback: string) => {
@@ -64,20 +65,21 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
     const morning = clock(data.settings.morningTime, "07:30");
     const evening = clock(data.settings.eveningTime, "20:30");
     const weekly = clock(data.settings.weeklyTime, "18:00");
-    out.push({ id: reminderId("proactive:morning"), title: "LIFE OS · Morning check-in", body: "Let's check how you're feeling and choose today's priorities.", schedule: { on: { ...morning }, allowWhileIdle: true }, extra: { proactiveKind: "morning" } });
-    out.push({ id: reminderId("proactive:evening"), title: "LIFE OS · Evening review", body: "Let's review today, unfinished work and prepare tomorrow.", schedule: { on: { ...evening }, allowWhileIdle: true }, extra: { proactiveKind: "evening" } });
+    out.push({ id: reminderId("proactive:morning"), title: "LIFE OS · Morning check-in", body: "Let's check how you're feeling and choose today's priorities.", channelId: "life_os_reminders", schedule: { on: { ...morning }, allowWhileIdle: true }, extra: { proactiveKind: "morning" } });
+    out.push({ id: reminderId("proactive:evening"), title: "LIFE OS · Evening review", body: "Let's review today, unfinished work and prepare tomorrow.", channelId: "life_os_reminders", schedule: { on: { ...evening }, allowWhileIdle: true }, extra: { proactiveKind: "evening" } });
     const weekday = Math.max(0, Math.min(6, Number(data.settings.weeklyDay ?? 0)));
-    out.push({ id: reminderId("proactive:weekly"), title: "LIFE OS · Weekly review", body: "Your weekly progress review and next-week priorities are ready.", schedule: { on: { weekday: weekday + 1, ...weekly }, allowWhileIdle: true }, extra: { proactiveKind: "weekly" } });
+    out.push({ id: reminderId("proactive:weekly"), title: "LIFE OS · Weekly review", body: "Your weekly progress review and next-week priorities are ready.", channelId: "life_os_reminders", schedule: { on: { weekday: weekday + 1, ...weekly }, allowWhileIdle: true }, extra: { proactiveKind: "weekly" } });
   }
   for (const m of data.medications) {
     const refill = toDateTime(m.refill, "09:00");
-    if (refill && refill > now) out.push({ id: reminderId("refill:" + m.id), title: "LIFE OS reminder", body: "A refill is due. Open the app.", schedule: { at: refill, allowWhileIdle: true } });
+    if (refill && refill > now) out.push({ id: reminderId("refill:" + m.id), title: "LIFE OS reminder", body: "A refill is due. Open the app.", channelId: "life_os_reminders", extra: { kind: "refill", medicationId: m.id }, schedule: { at: refill, allowWhileIdle: true } });
     const at = toDateTime("2000-01-01", m.time);
     if (!at) continue;
     out.push({
       id: reminderId("med:" + m.id),
       title: "LIFE OS reminder",
       body: "A scheduled reminder. Open the app to see it.",
+      channelId: "life_os_reminders", extra: { kind: "medication", medicationId: m.id },
       schedule: { on: { hour: at.getHours(), minute: at.getMinutes() }, allowWhileIdle: true },
     });
   }
@@ -91,6 +93,7 @@ export function syncReminders(data: Data): Promise<string> {
   queue = queue.then(async () => {
     try {
       if (!Capacitor.isNativePlatform()) return "";
+      await LocalNotifications.createChannel({ id: "life_os_reminders", name: "Life-OS reminders", description: "Task, medication and scheduled Life-OS reminders.", importance: 5, visibility: 1, vibration: true, sound: "default" });
       const pending = await LocalNotifications.getPending();
       if (pending.notifications.length) await LocalNotifications.cancel({ notifications: pending.notifications });
       const notifications = buildReminders(data);

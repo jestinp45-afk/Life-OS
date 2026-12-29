@@ -25,6 +25,7 @@ import { getWeather } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
+import { startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance } from "./nativeRuntime";
 import LifeModules from "./LifeModules";
 import AutonomousManagement from "./AutonomousManagement";
 import SocialMedia from "./SocialMedia";
@@ -128,7 +129,7 @@ export default function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => save(d), [d]);
-  useEffect(() => () => { voiceActiveRef.current = false; voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; TextToSpeech.stop().catch(() => {}); }, []);
+  useEffect(() => () => { voiceActiveRef.current = false; voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {}); TextToSpeech.stop().catch(() => {}); }, []);
   useEffect(() => {
     let active = true;
     TextToSpeech.getSupportedVoices().then(result => {
@@ -155,11 +156,8 @@ export default function App() {
     // Refresh dates and reminders when the app comes back to the front, and after midnight.
     const onShow = () => {
       if (document.visibilityState === "visible") { setDay(today()); setWake(n => n + 1); }
-      else if (voiceActiveRef.current) {
-        voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; setVoiceActive(false);
-        TextToSpeech.stop().catch(() => {});
-        setToast("Voice session paused because Life-OS moved to the background.");
-      }
+      // A user-started Android foreground voice session may continue while the
+      // app is backgrounded. The native service owns its persistent notification.
     };
     document.addEventListener("visibilitychange", onShow);
     const timer = setInterval(() => setDay(today()), 60000);
@@ -168,6 +166,16 @@ export default function App() {
   useEffect(() => {
     syncReminders(d).then(problem => { if (problem) setToast(problem); });
   }, [d.tasks, d.medications, d.settings.notifications, d.settings.session, d.settings.proactiveEnabled, d.settings.morningTime, d.settings.eveningTime, d.settings.weeklyDay, d.settings.weeklyTime, day, wake]);
+  useEffect(() => {
+    scheduleNativeBackgroundMaintenance().catch(error => setToast("Background maintenance could not be scheduled: " + String(error)));
+  }, []);
+  useEffect(() => {
+    const online = () => setToast("Network connection restored.");
+    const offline = () => setToast("You are offline. Local features and saved data remain available.");
+    window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
+    return () => { window.removeEventListener("online", online); window.removeEventListener("offline", offline); };
+  }, []);
   useEffect(() => {
     if (!toast) return;
     const x = setTimeout(() => setToast(""), 3500);
@@ -271,7 +279,18 @@ export default function App() {
     let handle: { remove: () => Promise<void> } | null = null;
     let alive = true;
     LocalNotifications.addListener("localNotificationActionPerformed", event => {
-      const kind = event.notification.extra?.proactiveKind as ProactiveKind | undefined;
+      const extra = event.notification.extra || {};
+      if (extra.kind === "task" || extra.kind === "timer") {
+        setPage("life"); setLifeGroup("plan"); setLifeView("planner");
+        if (extra.taskId) setToast("Opening the task planner for your reminder.");
+        return;
+      }
+      if (extra.kind === "medication" || extra.kind === "refill") {
+        setPage("life"); setLifeGroup("wellbeing"); setLifeView("health");
+        setToast("Opening Health for your medication reminder.");
+        return;
+      }
+      const kind = extra.proactiveKind as ProactiveKind | undefined;
       if (!kind || !["morning", "evening", "weekly"].includes(kind)) return;
       const prompt = buildProactiveConversation(d, kind);
       const label = kind === "morning" ? "Morning check-in" : kind === "evening" ? "Evening review" : "Weekly review";
@@ -296,7 +315,7 @@ export default function App() {
     if (chat?.actions?.find((x: Action) => x.id === action.id)?.status !== undefined) return a;
     const chats = a.chats.map(c => c.id === chatId ? { ...c, actions: c.actions.map((x: Action) => x.id === action.id ? { ...x, status: approve ? "added" : "skipped" } : x) } : c);
     if (!approve) return { ...a, chats };
-    if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text, category: "other", scope: "private", createdAt: new Date().toISOString(), origin: "assistant_suggested", certainty: "confirmed", sensitive: false, allowRemoteUse: false, confirmedAt: new Date().toISOString() }, ...a.memory] };
+    if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text, category: "other", scope: "private", createdAt: new Date().toISOString(), origin: "assistant_suggested", certainty: "needs_confirmation", sensitive: false, allowRemoteUse: false }, ...a.memory] };
     if (action.type === "record") {
       const next = { ...a, chats, [action.list]: [{ id: uid(), ...action.data }, ...a[action.list]] };
       const found = runAll(next, [action.agent]).flatMap(r => r.findings).map(f => `${f.title}: ${f.detail}`).join("\n");
@@ -357,23 +376,41 @@ export default function App() {
     if (destination) { setPage(destination[1]); setToast(`Opening ${destination[2]}.`); return; }
     void send(text);
   };
-  const toggleVoice = () => {
+  const toggleVoice = async () => {
     if (voiceActiveRef.current) {
-      voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; setVoiceActive(false);
+      voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null;
+      await stopNativeVoiceSession().catch(() => {});
+      setVoiceActive(false);
       TextToSpeech.stop().catch(() => {});
       setToast("Voice conversation ended.");
+      return;
+    }
+    try {
+      // Android foreground service is started only from this explicit user action.
+      await startNativeVoiceSession();
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Android microphone permission is required for voice mode.");
       return;
     }
     voiceLanguageRef.current = resolveSpeechLanguage(d.settings.profile.language, navigator.language);
     setVoiceActive(true);
     setPage("intelligence"); setIntelligenceView("brain");
-    setToast("Voice conversation active. Speak naturally; replies will be spoken automatically.");
+    setToast("Voice conversation active. Android will show a persistent notification while this session is running.");
     voiceStopRef.current = startVoiceSession({
       onText: (text, language) => voiceSendRef.current(text, language),
       onSpeechStart: () => { if (voiceActiveRef.current) TextToSpeech.stop().catch(() => {}); },
       onLanguage: language => { voiceLanguageRef.current = language; },
-      onError: message => { setToast(message); if (/permission|unavailable/i.test(message)) { setVoiceActive(false); voiceStopRef.current = null; } },
-      onEnd: () => { if (voiceActiveRef.current) setVoiceActive(false); voiceStopRef.current = null; },
+      onError: message => {
+        setToast(message);
+        if (/permission|unavailable/i.test(message)) {
+          setVoiceActive(false); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {});
+        }
+      },
+      onEnd: () => {
+        if (voiceActiveRef.current) setVoiceActive(false);
+        voiceStopRef.current = null;
+        stopNativeVoiceSession().catch(() => {});
+      },
     }, d.settings.profile.language, 1050);
   };
   const addMemory = () => {

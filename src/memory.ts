@@ -19,8 +19,9 @@ export type LifeMemory = {
 };
 const words = (value: string) => value.toLowerCase().match(/[a-z0-9]{3,}|[\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F]{2,}/g) || [];
 export function normaliseMemory(row: any): LifeMemory {
-  const origin: MemoryOrigin = ["user_stated", "assistant_suggested", "imported"].includes(row?.origin) ? row.origin : "user_stated";
-  const certainty: MemoryCertainty = ["confirmed", "inferred", "needs_confirmation"].includes(row?.certainty) ? row.certainty : "confirmed";
+  const origin: MemoryOrigin = ["user_stated", "assistant_suggested", "imported"].includes(row?.origin) ? row.origin : "imported";
+  // Legacy records have no provenance metadata. Never silently upgrade them to confirmed user facts.
+  const certainty: MemoryCertainty = ["confirmed", "inferred", "needs_confirmation"].includes(row?.certainty) ? row.certainty : "needs_confirmation";
   return {
     id: String(row?.id || crypto.randomUUID()), text: String(row?.text || "").slice(0, 1000),
     category: ["preference", "goal", "routine", "project", "decision", "other"].includes(row?.category) ? row.category : "other",
@@ -28,7 +29,7 @@ export function normaliseMemory(row: any): LifeMemory {
     updatedAt: row?.updatedAt, tags: Array.isArray(row?.tags) ? row.tags.slice(0, 12) : [], origin, certainty,
     sensitive: row?.sensitive === true, purpose: typeof row?.purpose === "string" ? row.purpose.slice(0, 240) : undefined,
     // Sensitive memories require a separate, explicit opt-in before remote use.
-    allowRemoteUse: row?.allowRemoteUse !== false && row?.sensitive !== true,
+    allowRemoteUse: row?.allowRemoteUse === true && row?.scope === "shareable" && row?.sensitive !== true,
     confirmedAt: typeof row?.confirmedAt === "string" ? row.confirmedAt : undefined,
   };
 }
@@ -53,5 +54,7 @@ export function createMemory(text: string, category: MemoryCategory, scope: Memo
 export function memoryLabel(memory: LifeMemory): string {
   if (memory.certainty === "needs_confirmation") return "Needs confirmation";
   if (memory.certainty === "inferred") return "Inferred pattern";
-  return memory.origin === "assistant_suggested" ? "Assistant suggestion · confirmed by you" : "You stated";
+  if (memory.origin === "assistant_suggested") return "Assistant suggestion · confirmed by you";
+  if (memory.origin === "imported") return "Imported · needs review";
+  return "You stated";
 }
