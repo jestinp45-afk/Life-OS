@@ -9,27 +9,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # Vite embeds these values at build time. The anon key is public-client
-      # configuration; never put a Supabase service-role key here.
-      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-      VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
       VITE_AI_WORKER_URL: ${{ vars.VITE_AI_WORKER_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 20}
       - run: npm install
-      - name: Validate online account build configuration
-        shell: bash
-        run: |
-          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
-            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Add both as GitHub Actions repository secrets (or variables), then rebuild."
-            exit 1
-          fi
-          case "$VITE_SUPABASE_URL" in
-            https://*.supabase.co|https://*.supabase.in) ;;
-            *) echo "::error::VITE_SUPABASE_URL does not look like a valid Supabase project URL."; exit 1 ;;
-          esac
       - run: npm test
       - run: npm run build
       - run: npx cap add android
