@@ -216,6 +216,8 @@ describe("Phases 8–10 local intelligence", () => {
     expect(normaliseMemory(saved).scope).toBe("private");
     expect(searchMemories([saved], "morning study")[0]?.id).toBe(saved.id);
     expect(normaliseMemory({ text: "legacy memory" }).scope).toBe("private");
+    expect(normaliseMemory({ text: "legacy memory" }).certainty).toBe("needs_confirmation");
+    expect(normaliseMemory({ text: "legacy memory" }).allowRemoteUse).toBe(false);
   });
   it("distinguishes known, inferred and unknown information", () => {
     expect(classifyKnowledge("I prefer mornings", "user").status).toBe("known");
@@ -226,12 +228,23 @@ describe("Phases 8–10 local intelligence", () => {
     const data = { ...initial, memory: [
       { id: "private", text: "My private study goal", category: "goal", scope: "private" },
       { id: "sensitive", text: "Sensitive study information", category: "other", scope: "shareable", sensitive: true },
-      { id: "share", text: "I prefer morning study sessions", category: "preference", scope: "shareable" },
+      { id: "share", text: "I prefer morning study sessions", category: "preference", scope: "shareable", certainty: "confirmed", allowRemoteUse: true },
     ] };
     const context = buildMemoryContext(data, "morning study", ["personal"]);
     expect(context.known.map(x => x.text)).toEqual(["I prefer morning study sessions"]);
     expect(JSON.stringify(context)).not.toContain("Sensitive study information");
     expect(JSON.stringify(context)).not.toContain("My private study goal");
+  });
+  it("withholds shareable memories without explicit remote consent or confirmation", () => {
+    const data = { ...initial, memory: [
+      { id: "no-consent", text: "Morning study is preferred", category: "preference", scope: "shareable", certainty: "confirmed", allowRemoteUse: false },
+      { id: "unconfirmed", text: "Considering a new career", category: "goal", scope: "shareable", certainty: "needs_confirmation", allowRemoteUse: true },
+      { id: "allowed", text: "Prefers morning revision", category: "preference", scope: "shareable", certainty: "confirmed", allowRemoteUse: true },
+    ] };
+    const context = buildMemoryContext(data, "morning revision", ["personal"]);
+    expect(context.known.map(x => x.text)).toEqual(["Prefers morning revision"]);
+    expect(JSON.stringify(context)).not.toContain("Morning study is preferred");
+    expect(JSON.stringify(context)).not.toContain("Considering a new career");
   });
   it("reuses only explicitly shared conversation turns", () => {
     const data = { ...initial, chats: [
@@ -409,5 +422,16 @@ describe("Phase 4 permission-controlled life actions", () => {
     expect(action.status).toBe("blocked");
     expect(() => executeLifeAction(initial, action, true)).toThrow();
     expect(initial.tasks).toHaveLength(2);
+  });
+});
+
+
+describe("Phase 1 reminder reliability", () => {
+  it("uses stable task notification IDs and routes task reminders to the planner", () => {
+    const data = { ...initial, settings: { ...initial.settings, notifications: true, proactiveEnabled: false }, tasks: [{ ...task, id: "phase1-task", remind: true, due: addDays(today(), 1) }], medications: [] };
+    const reminders = buildReminders(data, new Date("2026-01-01T00:00:00"));
+    expect(reminders[0].id).toBe(reminderId("task:phase1-task"));
+    expect(reminders[0].extra).toMatchObject({ kind: "task", taskId: "phase1-task" });
+    expect(reminders[0].channelId).toBe("life_os_reminders");
   });
 });
