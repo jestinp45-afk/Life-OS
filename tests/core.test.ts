@@ -3,6 +3,7 @@ import { addDays, toDateTime, today } from "../src/dates";
 import { toggleTask } from "../src/tasks";
 import { total } from "../src/util";
 import { extract } from "../src/extract";
+import { detectSpeechLanguage, resolveSpeechLanguage } from "../src/voice";
 import type { Task } from "../src/types";
 
 const task: Task = { id: "a", title: "t", area: "Personal", due: today(), time: "09:00", priority: "normal", done: false, repeat: "Daily" };
@@ -311,5 +312,19 @@ describe("integrated workspace safeguards", () => {
     expect(report.sleepAverageHours).toBeNull();
     expect(report.sleepQualityEntries).toBe(0);
     expect(analyticsCsv(data, "daily")).toContain("Hydration glasses logged");
+  });
+});
+
+
+describe("Phase 1 voice language handling", () => {
+  it("detects Tamil, Malayalam and Hindi scripts for spoken replies", () => {
+    expect(detectSpeechLanguage("வணக்கம்")).toBe("ta-IN");
+    expect(detectSpeechLanguage("നമസ്കാരം")).toBe("ml-IN");
+    expect(detectSpeechLanguage("नमस्ते")).toBe("hi-IN");
+  });
+  it("uses the preferred language when one is selected", () => {
+    expect(resolveSpeechLanguage("Tamil")).toBe("ta-IN");
+    expect(resolveSpeechLanguage("Hindi")).toBe("hi-IN");
+    expect(resolveSpeechLanguage("Auto detect", "ml-IN")).toBe("ml-IN");
   });
 });
