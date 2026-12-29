@@ -428,9 +428,15 @@ describe("Phase 4 permission-controlled life actions", () => {
 
 describe("Phase 1 reminder reliability", () => {
   it("uses stable task notification IDs and routes task reminders to the planner", () => {
-    const data = { ...initial, settings: { ...initial.settings, notifications: true, proactiveEnabled: false }, tasks: [{ ...task, id: "phase1-task", remind: true, due: addDays(today(), 1) }], medications: [] };
-    const reminders = buildReminders(data, new Date("2026-01-01T00:00:00"));
+    // Keep the fixture anchored to the same clock passed to buildReminders.
+    // Using today() here makes the test depend on the CI runner's real date and
+    // can accidentally exercise the multi-occurrence recurring-reminder branch.
+    const now = new Date("2026-01-01T00:00:00");
+    const data = { ...initial, settings: { ...initial.settings, notifications: true, proactiveEnabled: false }, tasks: [{ ...task, id: "phase1-task", repeat: "None", remind: true, due: "2026-01-02" }], medications: [] };
+    const reminders = buildReminders(data, now);
+    const repeatedBuild = buildReminders(data, now);
     expect(reminders[0].id).toBe(reminderId("task:phase1-task"));
+    expect(repeatedBuild[0].id).toBe(reminders[0].id);
     expect(reminders[0].extra).toMatchObject({ kind: "task", taskId: "phase1-task" });
     expect(reminders[0].channelId).toBe("life_os_reminders");
   });
