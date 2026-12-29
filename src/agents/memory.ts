@@ -8,10 +8,10 @@ export function buildMemoryContext(data: Data, message: string, groups: Group[])
   const relevant = searchMemories(data.memory || [], message, 12);
   const messageTerms = new Set(message.toLowerCase().match(/[a-z0-9]{3,}/g) || []);
   const eligible = relevant.filter(memory => {
-    if (memory.scope !== "shareable" || memory.sensitive || memory.allowRemoteUse === false) return false;
+    if (memory.scope !== "shareable" || memory.sensitive || memory.allowRemoteUse !== true || memory.certainty === "needs_confirmation") return false;
     if (!memory.purpose) return true;
     const purposeTerms = memory.purpose.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
-    return purposeTerms.some(term => messageTerms.has(term));
+    return purposeTerms.length > 0 && purposeTerms.some(term => messageTerms.has(term));
   });
   const profile = data.settings.profile;
   const knownProfile = [
@@ -24,10 +24,10 @@ export function buildMemoryContext(data: Data, message: string, groups: Group[])
   return {
     known: [
       ...knownProfile.map(item => ({ ...item, origin: "user_stated", certainty: "confirmed" })),
-      ...eligible.filter(memory => memory.certainty === "confirmed").map(memory => ({ text: memory.text, category: memory.category, origin: memory.origin, purpose: memory.purpose, certainty: "confirmed" })),
+      ...eligible.filter(memory => memory.certainty === "confirmed").map(memory => ({ text: memory.text, category: memory.category, origin: memory.origin, purpose: memory.purpose, certainty: "confirmed", scope: memory.scope, sensitive: memory.sensitive, allowRemoteUse: memory.allowRemoteUse })),
     ],
     inferred: [
-      ...eligible.filter(memory => memory.certainty === "inferred").map(memory => ({ text: memory.text, category: memory.category, origin: memory.origin })),
+      ...eligible.filter(memory => memory.certainty === "inferred").map(memory => ({ text: memory.text, category: memory.category, origin: memory.origin, scope: memory.scope, sensitive: memory.sensitive, allowRemoteUse: memory.allowRemoteUse, certainty: "inferred" })),
       ...inferredPatterns,
     ],
     unknown: ["Any personal detail not present in the confirmed profile, memories or permitted records."],
@@ -41,8 +41,9 @@ export function buildConversationContinuity(data: Data, groups: Group[]) {
   const allowedGroups = new Set<string>(groups);
   return (data.chats || []).filter((chat: any) =>
     Array.isArray(chat.shared) && chat.shared.includes("online-chat") &&
-    chat.shared.every((group: string) => group === "online-chat" || allowedGroups.has(group))
-  ).slice(-16).map((chat: any) => ({ role: chat.role, content: String(chat.content || "").slice(0, 1800), createdAt: chat.createdAt || undefined }));
+    chat.shared.every((group: string) => group === "online-chat" || allowedGroups.has(group)) &&
+    (chat.role === "user" || chat.role === "assistant") && typeof chat.content === "string"
+  ).slice(-8).map((chat: any) => ({ role: chat.role, content: String(chat.content || "").slice(0, 1800), createdAt: chat.createdAt || undefined, shared: [...chat.shared] }));
 }
 
 export function classifyKnowledge(value: unknown, source: "user" | "assistant" | "pattern" = "user") {

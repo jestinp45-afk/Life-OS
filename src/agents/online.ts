@@ -132,6 +132,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
       memory: buildMemoryContext(data, message, sharedGroups(data, activeAgent)),
       // Conversation continuity only reuses turns that were explicitly shared at creation.
       history: buildConversationContinuity(data, sharedGroups(data, activeAgent)),
+      sharedGroups: sharedGroups(data, activeAgent),
       memoryPolicy: {
         distinguish: ["known user-stated information", "inferred patterns", "unknown information"],
         askBeforeSensitiveReuse: true,
