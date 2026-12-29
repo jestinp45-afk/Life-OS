@@ -10,11 +10,28 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VITE_AI_WORKER_URL: ${{ vars.VITE_AI_WORKER_URL }}
+      # Vite embeds these public client configuration values at build time.
+      # Either Actions Variables or Secrets can supply them; Variables take precedence.
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 20}
       - run: npm install
+      - name: Validate online account configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${VITE_SUPABASE_URL:-}" || -z "${VITE_SUPABASE_ANON_KEY:-}" ]]; then
+            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Add both under Settings > Secrets and variables > Actions (Variables or Secrets), then rerun this workflow."
+            exit 1
+          fi
+          if [[ ! "$VITE_SUPABASE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::VITE_SUPABASE_URL must be the HTTPS Supabase Project URL, for example https://your-project-ref.supabase.co (do not include /rest/v1)."
+            exit 1
+          fi
+          echo "Supabase build configuration is present. Values are not printed."
       - run: npm test
       - run: npm run build
       - run: npx cap add android
