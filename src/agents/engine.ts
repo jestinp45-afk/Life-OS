@@ -184,7 +184,7 @@ export function brainReply(message: string, data: Data): string {
     // through to the generic offline response.
     if (!memories.length && !query) memories = searchMemories(data.memory || [], "", 10);
     return memories.length
-      ? `Your matching saved memories (stored locally):\n${memories.map(x => `• [${x.category} · ${x.scope}] ${x.text}`).join("\n")}`
+      ? `Your matching saved memories (stored locally):\n${memories.map(x => `• [${x.category} · ${x.scope} · ${x.certainty || "confirmed"}] ${x.text}`).join("\n")}`
       : "I could not find a matching saved memory. You can add or search memories in Settings.";
   }
   if (/\b(my update|update me|briefing)\b/.test(m)) {

@@ -8,6 +8,7 @@ import { retrieveAgentKnowledge } from "./knowledge";
 import { buildPersonalIntelligence } from "./intelligence";
 import { coordinateAgents } from "./collaboration";
 import { buildCentralOrchestration } from "./orchestration";
+import { buildConversationContinuity, buildMemoryContext } from "./memory";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -127,14 +128,16 @@ export async function askOnline(data: Data, token: string, message: string, opti
         language: data.settings.profile.language,
         ...(sharedGroups(data, activeAgent).includes("personal") ? { about: cut(data.settings.profile.about, 500), goals: cut(data.settings.profile.goals, 500), routine: cut(data.settings.profile.routine, 500), instructions: cut(data.settings.profile.instructions, 500), name: cut(data.settings.name, 80) } : {}),
       },
-      // Only memories explicitly marked shareable are eligible for remote context.
-      // Legacy memories without a scope are treated as private.
-      memory: sharedGroups(data, activeAgent).includes("personal")
-        ? data.memory.filter(m => m?.scope === "shareable").slice(0, 30).map(m => cut(m.text))
-        : [],
-      // Only messages created while the relevant data groups were explicitly shared
-      // can be reused as remote conversation history.
-      history: data.chats.filter(c => Array.isArray(c.shared) && c.shared.includes("online-chat") && c.shared.every((g: Group | "online-chat") => g === "online-chat" || sharedGroups(data, activeAgent).includes(g))).slice(-8).map(c => ({ role: c.role, content: cut(c.content, 2000) })),
+      // Memory is relevance-ranked, scope-filtered and excludes sensitive information.
+      memory: buildMemoryContext(data, message, sharedGroups(data, activeAgent)),
+      // Conversation continuity only reuses turns that were explicitly shared at creation.
+      history: buildConversationContinuity(data, sharedGroups(data, activeAgent)),
+      memoryPolicy: {
+        distinguish: ["known user-stated information", "inferred patterns", "unknown information"],
+        askBeforeSensitiveReuse: true,
+        neverPresentInferenceAsFact: true,
+        askWhenUncertain: true,
+      },
       context: { ...buildContext(data, sharedGroups(data, activeAgent)), personalIntelligence: buildPersonalIntelligence(data, sharedGroups(data, activeAgent)), centralCoordination: coordinateAgents(data, message, sharedGroups(data, activeAgent)), centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, sharedGroups(data, activeAgent)) : undefined, surroundings: sharedGroups(data, activeAgent).includes("personal") ? data.settings.sky : undefined },
     }),
   });
