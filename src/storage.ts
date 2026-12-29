@@ -17,8 +17,9 @@ export function normalize(raw: any): Data {
   d.settings.share = { ...initial.settings.share, ...old.share };
   if (old.shareSensitive && !old.share) d.settings.share = { ...d.settings.share, tasks: true, study: true, health: true, money: true };
   delete d.settings.shareSensitive;
-  // This build intentionally ships without Google/Supabase account authentication.
-  d.settings.online = false;
+  // Preserve the user's encrypted online-mode preference. App-level auth
+  // validation gates every online request and turns this off on sign-out.
+  d.settings.online = old.online === true;
   delete d.settings.googleConnected;
   for (const [k, v] of Object.entries(initial)) {
     if (Array.isArray(v)) d[k] = Array.isArray(d[k]) ? d[k].filter((x: any) => x && typeof x === "object") : [];
@@ -168,6 +169,41 @@ export async function restore(f: File): Promise<Data> {
   if (!d || typeof d !== "object" || !Array.isArray(d.tasks)) throw Error("Invalid LIFE OS backup");
   const data = normalize(d);
   // A restored file never switches online AI on by itself.
+  data.settings.online = false;
+  return data;
+}
+
+/** Returns an AES-GCM encrypted snapshot for manual cloud backup. */
+export async function exportEncryptedSnapshot(d: Data) {
+  if (!key) throw Error("Unlock the local vault before creating a cloud backup.");
+  const encryptionKey = key;
+  const encryptionSalt = salt;
+  await queue;
+  return seal(JSON.stringify(normalize(d)), encryptionKey, encryptionSalt);
+}
+
+/** Opens an encrypted cloud snapshot without ever sending the local passphrase. */
+export async function restoreEncryptedSnapshot(snapshot: unknown): Promise<Data> {
+  let box: Box;
+  try {
+    box = (typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot) as Box;
+  } catch {
+    throw Error("The cloud backup is not valid encrypted data.");
+  }
+  if (!box || box.v !== 1 || typeof box.salt !== "string" || typeof box.iv !== "string" || typeof box.data !== "string") {
+    throw Error("The cloud backup format is not supported.");
+  }
+  let restoreKey = box.salt === salt ? key : null;
+  if (!restoreKey) {
+    const passphrase = window.prompt("Enter the local vault passphrase used when this cloud backup was created.");
+    if (!passphrase) throw Error("Cloud restore cancelled because the passphrase was not provided.");
+    restoreKey = await deriveKey(passphrase, box.salt);
+  }
+  let restored: any;
+  try { restored = JSON.parse(await openBox(box, restoreKey)); }
+  catch { throw Error("The passphrase is incorrect or the cloud backup is damaged."); }
+  if (!restored || typeof restored !== "object" || !Array.isArray(restored.tasks)) throw Error("The decrypted cloud backup is not a valid LIFE OS dataset.");
+  const data = normalize(restored);
   data.settings.online = false;
   return data;
 }

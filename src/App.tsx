@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Play, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity, Mic, MicOff, CloudSun, Search } from "lucide-react";
+import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity, Mic, MicOff, CloudSun, Search, Home, LayoutDashboard, Sparkles, Wifi, WifiOff, LogIn, LogOut, ShieldCheck } from "lucide-react";
 import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
@@ -15,7 +15,7 @@ import { syncReminders } from "./reminders";
 import Coach from "./Coach";
 import { extract } from "./extract";
 import { FORMS, defaults, type Kind, type ListKey } from "./forms";
-import { Findings, Report, Setting } from "./parts";
+import { Findings, Setting } from "./parts";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { total, uid } from "./util";
 import More from "./More";
@@ -24,25 +24,45 @@ import { getWeather } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceCapture, resolveSpeechLanguage } from "./voice";
-import Phase11to13 from "./Phase11to13";
+import LifeModules from "./LifeModules";
+import { askOnline } from "./agents/online";
+import { hasAuthConfiguration, initAuth, signInWithEmail, signOutAccount, signUpWithEmail, subscribeToAuthChanges, getAuthSession, type AuthSession } from "./auth";
+import { uploadEncryptedCloudBackup, restoreEncryptedCloudBackup } from "./cloudSync";
 
-const icons: any = { more: Wallet, today: Activity, home: CalendarDays, brain: BrainCircuit, agents: Bot, day: CalendarDays, health: HeartPulse, finance: Wallet, study: GraduationCap, spiritual: BookOpen, personal: Users, research: Files, reports: ChartNoAxesCombined, settings: Settings };
+const icons: any = { home: Home, intelligence: BrainCircuit, life: LayoutDashboard, insights: ChartNoAxesCombined, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
 
-const HUBS: [string, string, AgentId[]][] = [
-  ["work", "Productivity & Education", ["routine", "study", "career"]],
-  ["health", "Health & Wellness", ["health", "medication", "diet", "sleep", "wellness", "skincare"]],
-  ["lifestyle", "Daily Lifestyle", ["activity"]],
-  ["personal", "Personal Management", ["finance", "relationships", "spiritual", "digital"]],
-  ["intel", "Intelligence & Protection", ["market", "documents", "privacy"]],
+const LIFE_GROUPS: [string, string][] = [
+  ["plan", "Plan"], ["wellbeing", "Wellbeing"], ["growth", "Growth"], ["tools", "Tools"],
 ];
+const LIFE_SUBVIEWS: Record<string, [string, string][]> = {
+  plan: [["planner", "Planner"], ["automation", "Automation"]],
+  wellbeing: [["health", "Health"], ["personal", "Personal"], ["spiritual", "Spiritual"]],
+  growth: [["learning", "Study & Career"], ["finance", "Finance"], ["research", "Research"]],
+  tools: [["tools", "Personal tools"]],
+};
+const AGENT_AREAS = ["All", ...Array.from(new Set(AGENTS.map(a => a.area)))];
 
 export default function App() {
-  const [tab, setTab] = useState("chat");
+  const [intelligenceView, setIntelligenceView] = useState("brain");
+  const [lifeGroup, setLifeGroup] = useState("plan");
+  const [lifeView, setLifeView] = useState("planner");
+  const [agentArea, setAgentArea] = useState("All");
   const [agent, setAgent] = useState<AgentId>("routine");
-  const hub = HUBS.find(h => h[2].includes(agent))?.[0] ?? "work";
   const [d, setData] = useState<Data>(load);
-  const [page, setPage] = useState("brain");
+  const [page, setPage] = useState("home");
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authMessage, setAuthMessage] = useState("");
+  const onlineWorkerReady = Boolean(import.meta.env.VITE_AI_WORKER_URL?.trim());
+  const onlineActive = authReady && Boolean(authSession) && d.settings.online && onlineWorkerReady;
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
@@ -63,6 +83,35 @@ export default function App() {
   const intelligence = buildPersonalIntelligence(d);
   const proactive = buildProactiveBrief(d);
 
+  useEffect(() => {
+    let active = true;
+    const client = initAuth();
+    if (!client) {
+      setAuthSession(null);
+      setAuthReady(true);
+      setData(current => current.settings.online ? { ...current, settings: { ...current.settings, online: false } } : current);
+      return () => { active = false; };
+    }
+    const stop = subscribeToAuthChanges(session => {
+      if (!active) return;
+      setAuthSession(session);
+      setAuthReady(true);
+      if (!session) setData(current => current.settings.online ? { ...current, settings: { ...current.settings, online: false } } : current);
+    });
+    getAuthSession().then(session => {
+      if (!active) return;
+      setAuthSession(session);
+      setAuthReady(true);
+      if (!session) setData(current => current.settings.online ? { ...current, settings: { ...current.settings, online: false } } : current);
+    }).catch(error => {
+      if (!active) return;
+      setAuthError(error instanceof Error ? error.message : "Unable to restore the account session.");
+      setAuthSession(null);
+      setAuthReady(true);
+      setData(current => ({ ...current, settings: { ...current.settings, online: false } }));
+    });
+    return () => { active = false; stop(); };
+  }, []);
   useEffect(() => save(d), [d]);
   useEffect(() => () => { voiceStopRef.current?.(); }, []);
   // An unfinished form survives the auto-lock.
@@ -137,14 +186,22 @@ export default function App() {
   const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean } = {}) => {
     const msg = (preset ?? q).trim();
     if (!msg || busy) return;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared: undefined }].slice(-200) }));
+    const messageShare = onlineActive ? ["online-chat", ...sharedGroups(d, options.agent)] : [];
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared: messageShare }].slice(-200) }));
     if (!preset) setQ("");
-    setPage("brain");
-    setTab("chat");
+    setPage("intelligence");
+    setIntelligenceView("brain");
     setBusy(true);
     let reply = "";
     let suggestions: Action[] = [];
+    let assistantShare: Array<string> = [];
     try {
+      if (onlineActive && authSession) {
+        const result = await askOnline(d, authSession.access_token, msg, options);
+        reply = result.text;
+        suggestions = result.actions;
+        assistantShare = messageShare;
+      } else {
         suggestions = extract(msg);
         const wantsCoordination = /coordinate|collaborat|across (my|all)|whole life|balanced plan|weekly plan|daily plan|workload/i.test(msg);
         const wantsProactivePlan = /tomorrow|next seven days|next 7 days|schedule conflict|balanced plan|workload risk/i.test(msg);
@@ -165,11 +222,12 @@ export default function App() {
           const steps = brief.tomorrow.suggestions.length ? brief.tomorrow.suggestions.map(x => `• ${x}`).join("\n") : "• No dated tasks or study deadlines are recorded for tomorrow.";
           reply = `Proactive planning review\n\n${brief.summary}\n\nSignals\n${signals}\n\nTomorrow\n${brief.tomorrow.openTasks} open tasks · ${brief.tomorrow.studyDeadlines} study deadlines\n${steps}\n\nI have not changed your records. This is a local rules-based planning aid; check the dates and adjust anything that no longer applies.`;
         } else reply = brainReply(msg, d);
+      }
     } catch (e) {
-      reply = `Local assistant fallback (${e instanceof Error ? e.message : e}):\n\n${brainReply(msg, d)}`;
+      reply = `Online request unavailable (${e instanceof Error ? e.message : e}).\n\nLocal assistant response:\n${brainReply(msg, d)}`;
     }
     const agentName = AGENTS.find(a => a.id === options.agent)?.name;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: undefined }].slice(-200) }));
+    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: assistantShare }].slice(-200) }));
     setBusy(false);
   };
 
@@ -190,6 +248,34 @@ export default function App() {
     return { ...a, chats, tasks: [{ id: uid(), title, due, time, priority, repeat, area: "Personal", done: false, remind: true }, ...a.tasks] };
   });
 
+  const submitAccount = async () => {
+    setAuthBusy(true); setAuthError(""); setAuthMessage("");
+    try {
+      const session = authMode === "signup"
+        ? await signUpWithEmail(authEmail, authPassword)
+        : await signInWithEmail(authEmail, authPassword);
+      if (session) {
+        setAuthSession(session); setAuthPassword(""); setAuthMessage(authMode === "signup" ? "Account created and signed in." : "Signed in successfully.");
+      } else {
+        setAuthPassword("");
+        setAuthMessage("Check your email to confirm the account, then sign in here.");
+      }
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Account request failed.");
+    } finally { setAuthBusy(false); }
+  };
+  const leaveAccount = async () => {
+    setAuthBusy(true); setAuthError(""); setAuthMessage("");
+    try {
+      await signOutAccount();
+      setAuthSession(null);
+      settings({ online: false });
+      setAuthPassword("");
+      setAuthMessage("Signed out. Local Life-OS remains available.");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Sign-out failed.");
+    } finally { setAuthBusy(false); }
+  };
   const checkWeather = async () => {
     setIntegrationBusy(true); setIntegrationStatus("Requesting location permission and checking weather…");
     try { const weather = await getWeather(); const summary = `${weather.temperature}°C · feels like ${weather.apparentTemperature}°C · wind ${weather.windSpeed} km/h`; setWeatherSummary(summary); settings({ sky: summary, weatherUpdatedAt: new Date().toISOString() }); setIntegrationStatus("Weather updated. Your coordinates are not saved."); }
@@ -308,20 +394,33 @@ export default function App() {
   return (
     <div className={`app ${d.settings.theme}`}>
       <aside>
-        <div className="logo">L<span>IFE OS</span></div>
-        <nav>{NAV.map(([id, label]) => { const I = icons[id]; return <button key={id} className={page === id ? "active" : ""} onClick={() => setPage(id)}><I size={17} />{label}</button>; })}</nav>
-        <small className="aside-foot">Local-first · {d.settings.online ? "Online selected" : "Offline mode"}</small>
+        <div className="logo"><span className="logo-mark">L</span><span className="logo-word">LIFE OS</span><small>PERSONAL LIFE SYSTEM</small></div>
+        <nav aria-label="Main navigation">{NAV.map(([id, label]) => { const I = icons[id]; return <button key={id} className={page === id ? "active" : ""} onClick={() => setPage(id)}><I size={19} /><span>{label}</span></button>; })}</nav>
+        <div className="aside-status"><span className={onlineActive ? "status-dot online" : "status-dot"}></span><span>{onlineActive ? "Online AI enabled" : authSession ? "Signed in · Offline" : "Local mode"}</span></div>
       </aside>
       <main>
-        <header><b>{NAV.find(x => x[0] === page)?.[1]}</b><span>{new Date().toLocaleDateString()}</span></header>
+        <header>
+          <div><b>{NAV.find(x => x[0] === page)?.[1] || "Home"}</b><small>{new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</small></div>
+          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
+        </header>
         <section>
-          {page === "brain" && <div className="filters">{[["today", "Today"], ["chat", "Chat"], ["reports", "Reports"]].map(([id, name]) => <button key={id} className={tab === id ? "chosen" : ""} onClick={() => setTab(id)}>{name}</button>)}</div>}
-          {page === "brain" && tab === "today" && <Coach d={d} setData={setData} />}
+          {page === "home" && <>
+            {head(`Welcome${d.settings.name ? `, ${d.settings.name}` : " back"}`, "Your day, priorities and progress in one place.")}
+            <div className="hero gradient-hero"><div><small>YOUR PERSONAL COMMAND CENTRE</small><h2>Make today count.</h2><p>One clear view of what matters, with your data kept under your control.</p><div className="actions"><button className="primary" onClick={() => { setPage("life"); setLifeGroup("plan"); setLifeView("planner"); }}>Open my planner</button><button className="glass-button" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}>Talk to Central Brain</button></div></div><div className="hero-orbit"><span>✦</span><i></i><b>∞</b></div></div>
+            <div className="stats home-stats">{stat("Open tasks", pending.length, "Across your planner")}{stat("Due today", pending.filter(t => t.due === today()).length, "Needs attention")}{stat("Goals", d.goals.length, "Being tracked")}{stat("Active agents", AGENTS.length, "Specialists ready")}</div>
+            <div className="home-shortcuts"><button className="shortcut-card tone-violet" onClick={() => { setPage("life"); setLifeGroup("plan"); setLifeView("planner"); }}><CalendarDays/><span><b>Plan your day</b><small>Tasks, routines and study</small></span></button><button className="shortcut-card tone-blue" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}><BrainCircuit/><span><b>Ask Central Brain</b><small>Think across your priorities</small></span></button><button className="shortcut-card tone-teal" onClick={() => { setPage("life"); setLifeGroup("wellbeing"); setLifeView("health"); }}><HeartPulse/><span><b>Health & wellness</b><small>Track your daily wellbeing</small></span></button><button className="shortcut-card tone-orange" onClick={() => setPage("insights")}><ChartNoAxesCombined/><span><b>View insights</b><small>Progress from your records</small></span></button></div>
+            <Coach d={d} setData={setData} />
+          </>}
+          {page === "intelligence" && <div className="section-tabs"><button className={intelligenceView === "brain" ? "chosen" : ""} onClick={() => setIntelligenceView("brain")}>Central Brain</button><button className={intelligenceView === "agents" ? "chosen" : ""} onClick={() => setIntelligenceView("agents")}>17 Specialist Agents</button></div>}
+          {page === "life" && <>
+            <div className="section-tabs life-tabs">{LIFE_GROUPS.map(([id, label]) => <button key={id} className={lifeGroup === id ? "chosen" : ""} onClick={() => { setLifeGroup(id); setLifeView(LIFE_SUBVIEWS[id][0][0]); }}>{label}</button>)}</div>
+            <div className="section-tabs life-subtabs">{LIFE_SUBVIEWS[lifeGroup].map(([id, label]) => <button key={id} className={lifeView === id ? "chosen" : ""} onClick={() => setLifeView(id)}>{label}</button>)}</div>
+          </>}
 
-          {page === "brain" && tab === "chat" && <>
+          {page === "intelligence" && intelligenceView === "brain" && <>
             {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
             <div className="brain card">
-              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{"Offline rules"}</span></div>
+              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{onlineActive ? "Authenticated online AI" : "Local assistant"}</span></div>
               {d.settings.online && <p className="muted">Shared with AI: {sharing.length ? sharing.join(", ") : "no saved data (choose in Settings)"}</p>}
               <div className="actions">
                 <button className="secondary" disabled={busy} onClick={() => send("Analyse my patterns and suggest a plan that fits my style.", { deep: true })}>Analyse my patterns</button>
@@ -359,13 +458,15 @@ export default function App() {
             <Findings findings={d.findings.slice(0, 10)} />
           </>}
 
-          {page === "agents" && <>
-            <div className="filters">{AGENTS.map(a => <button key={a.id} className={agent === a.id ? "chosen" : ""} onClick={() => setAgent(a.id)}>{a.name}</button>)}</div>
-            {AGENTS.filter(a => a.id === agent).map(a => <div className="card" key={a.id}><h3>{a.name}</h3><p>{a.description}</p><div className="actions"><button className="secondary" onClick={() => run([a.id])}>Run agent</button>{d.settings.online && <button className="primary" disabled={busy} onClick={() => send(`As my ${a.name} agent, review my records and give your top advice.`, { agent: a.id })}>Ask AI</button>}</div></div>)}
+          {page === "intelligence" && intelligenceView === "agents" && <>
+            {head("Specialist network", "All 17 specialists work through Central Brain. Select one to inspect or run a focused review.")}
+            <div className="agent-toolbar"><label>Filter specialists<select value={agentArea} onChange={e => setAgentArea(e.target.value)}>{AGENT_AREAS.map(area => <option key={area}>{area}</option>)}</select></label><button className="primary" onClick={() => run()}><Sparkles size={15}/> Run all agents</button></div>
+            <div className="agent-grid">{AGENTS.filter(a => agentArea === "All" || a.area === agentArea).map(a => <button key={a.id} className={`agent-tile ${agent === a.id ? "selected" : ""}`} onClick={() => setAgent(a.id)}><span className="agent-symbol"><Bot size={18}/></span><span><b>{a.name}</b><small>{a.area}</small></span></button>)}</div>
+            {AGENTS.filter(a => a.id === agent).map(a => <div className="card agent-detail" key={a.id}><div className="between"><div><small className="eyebrow">{a.area.toUpperCase()} SPECIALIST</small><h2>{a.name}</h2></div><span className="agent-icon"><Bot size={23}/></span></div><p>{a.description}</p><div className="actions"><button className="primary" onClick={() => run([a.id])}>Run local review</button><button className="secondary" disabled={!onlineActive || busy} onClick={() => send(`As my ${a.name} specialist, review only the records I have permitted and give your most useful recommendations.`, { agent: a.id })}>Ask online AI</button></div></div>)}
             <Findings findings={d.findings.filter(x => x.agentId === agent)} />
           </>}
 
-          {page === "agents" && hub === "work" && <>
+          {page === "life" && lifeView === "planner" && <>
             {head("My Day", "Timetable, tasks, routines and reminders.")}
             <div className="actions">{addButton("Add task", "task")}<button className="secondary" onClick={() => setPage("settings")}><Bell size={14} /> Reminder settings</button></div>
             <div className="stats">{stat("Open", pending.length, "Tasks")}{stat("Completed", done.length, "Tasks")}{stat("Due today", pending.filter(t => t.due === today()).length, "Tasks")}</div>
@@ -375,20 +476,20 @@ export default function App() {
             <div className="card">{d.habits.map(h => <div className="row" key={h.id}>{habitBox(h)}<div className="grow"><b>{h.name}</b><small>{h.area}{h.time ? " · " + h.time : ""}</small></div>{actions("habit", h)}</div>)}</div>
           </>}
 
-          {page === "agents" && hub === "health" && <>
+          {page === "life" && lifeView === "health" && <>
             {head("Health", "Health, diet, sleep, medication and skincare.")}
             <div className="actions">{addButton("Health check-in", "checkin")}{addButton("Log meal", "meal")}{addButton("Medication", "med")}{addButton("Skincare note", "skincare")}</div>
             <div className="grid">
-              {card("Health check-ins", <HeartPulse />, d.checkins, "checkin", x => `${x.date}: mood ${x.mood || "–"}/5 · energy ${x.energy || "–"}/5 · sleep ${x.sleepHours || "–"}h`)}
-              {card("Medication reminders", <Pill />, d.medications, "med", x => `${x.name} · ${x.time} · ${x.instruction || ""}`, x => <button className="secondary" onClick={() => update("medications", x.id, { takenAt: isToday(x.takenAt) ? null : new Date().toISOString(), takenLog: mark(x.takenLog, today(), !isToday(x.takenAt)), createdOn: x.createdOn || today() })}>{isToday(x.takenAt) ? "Taken today" : "Mark taken"}</button>)}
+              {card("Health check-ins", <HeartPulse />, d.checkins, "checkin", x => `${x.date}: mood ${x.mood || "–"}/5 · energy ${x.energy || "–"}/5`)}
+              {card("Medication reminders", <Pill />, d.medications, "med", x => `${x.name} · ${x.time} · ${x.instruction || ""}`, x => { const takenToday = (Array.isArray(x.takenLog) && x.takenLog.includes(today())) || isToday(x.takenAt); return <button className="secondary" onClick={() => update("medications", x.id, { takenAt: takenToday ? null : new Date().toISOString(), takenLog: mark(x.takenLog, today(), !takenToday), createdOn: x.createdOn || today() })}>{takenToday ? "Taken today · Undo" : "Mark taken"}</button>; })}
               {card("Meals & nutrition", <Apple />, d.meals, "meal", x => `${x.name} · ${x.calories || "–"} kcal · ${x.date}`)}
-              <div className="card"><h3><Moon />Sleep</h3><p className="muted">{d.checkins.find(x => x.sleepHours) ? `Latest: ${d.checkins.find(x => x.sleepHours).sleepHours} hours` : "No sleep records yet"}</p></div>
               {card("Skincare routine", <Activity />, d.journal.filter(x => x.category === "skincare"), "skincare", x => `${x.title} · ${x.note || ""}`)}
             </div>
             <p className="muted">Health insights are based on self-entered data. No diagnosis or medication changes are provided.</p>
+            <LifeModules d={d} setData={setData} notify={setToast} view="health" />
           </>}
 
-          {page === "agents" && hub === "personal" && <>
+          {page === "life" && lifeView === "finance" && <>
             {head("Finance", "Budget, expenses, income and savings goals.")}
             <div className="actions">{addButton("Add expense", "expense")}{addButton("Add income", "income")}{addButton("Monthly budget", "budget")}{addButton("Savings goal", "goal", { area: "Finance" })}</div>
             <div className="stats">{stat("Income", "₹" + total(d.income.filter(x => x.date?.startsWith(month))), "This month")}{stat("Expenses", "₹" + total(d.expenses.filter(x => x.date?.startsWith(month))), "This month")}{stat("Balance", "₹" + (total(d.income.filter(x => x.date?.startsWith(month))) - total(d.expenses.filter(x => x.date?.startsWith(month)))), "This month")}</div>
@@ -400,7 +501,7 @@ export default function App() {
             </div>
           </>}
 
-          {page === "agents" && hub === "work" && <>
+          {page === "life" && lifeView === "learning" && <>
             {head("Study & Career", "Assignments, learning roadmaps and professional goals.")}
             <div className="actions">{addButton("Add assignment", "study")}{addButton("Add career goal", "goal", { area: "Career" })}</div>
             <div className="grid">
@@ -409,7 +510,7 @@ export default function App() {
             </div>
           </>}
 
-          {page === "agents" && hub === "personal" && <>
+          {page === "life" && lifeView === "spiritual" && <>
             {head("Spiritual Growth", "Bible, prayer and spiritual discipline.")}
             <div className="verse"><small>KJV · PROVERBS 16:3</small><blockquote>“Commit thy works unto the LORD, and thy thoughts shall be established.”</blockquote></div>
             <div className="actions">{addButton("Bible reading", "bible")}{addButton("Prayer note", "prayer")}{addButton("Private journal", "journal")}{addButton("Spiritual goal", "goal", { area: "Spiritual" })}</div>
@@ -422,7 +523,7 @@ export default function App() {
             <p className="muted">Encouragement without guilt when a planned habit is missed.</p>
           </>}
 
-          {page === "agents" && hub === "personal" && <>
+          {page === "life" && lifeView === "personal" && <>
             {head("Personal Life", "Relationships, mental wellness and digital balance.")}
             <div className="actions">{addButton("Mood check-in", "checkin")}{addButton("Relationship reflection", "relationship")}{addButton("Personal goal", "goal")}{addButton("Digital habit", "habit", { area: "Digital" })}</div>
             <div className="grid">
@@ -433,7 +534,7 @@ export default function App() {
             </div>
           </>}
 
-          {page === "agents" && hub === "intel" && <>
+          {page === "life" && lifeView === "research" && <>
             {head("Research & Documents", "Market analysis, watchlists and document intelligence.")}
             <div className="actions">{addButton("Add watchlist item", "watch")}{addButton("Add document note", "document")}</div>
             <div className="grid">
@@ -443,60 +544,22 @@ export default function App() {
             <p className="muted">Live market data, trading and full PDF/DOC extraction are not connected in this starter.</p>
           </>}
 
-          {page === "brain" && tab === "reports" && <>
-            {head("Reports", "Daily, weekly and monthly progress snapshots.")}
-            <div className="grid">
-              <Report title="Daily report" rows={[`Tasks completed today: ${done.filter(x => doneOn(x) === today()).length}`, `Tasks open (incl. overdue): ${pending.filter(x => x.due <= today()).length}`, `Check-ins today: ${d.checkins.filter(x => x.date === today()).length}`, `Meals logged today: ${d.meals.filter(x => x.date === today()).length}`]} />
-              <Report title="Weekly report" rows={[`Tasks completed: ${done.filter(x => doneOn(x) >= weekStart()).length}`, `Study items completed: ${d.study.filter(x => x.done && (x.completedOn || x.due) >= weekStart()).length}`, `Health check-ins: ${d.checkins.filter(x => x.date >= weekStart() && x.date <= today()).length}`, `Spent: ₹${total(d.expenses.filter(x => x.date >= weekStart() && x.date <= today()))}`]} />
-              <Report title="Monthly report" rows={[`Income: ₹${total(d.income.filter(x => x.date?.startsWith(month)))}`, `Expenses: ₹${total(d.expenses.filter(x => x.date?.startsWith(month)))}`, `Tasks completed: ${done.filter(x => doneOn(x)?.startsWith(month)).length}`, `Goals: ${d.goals.length}`]} />
-            </div>
-            <Phase11to13 d={d} setData={setData} notify={setToast} />
-            <h2>Proactive Intelligence · Next 7 Days</h2>
-            <div className="card">
-              <div className="between"><div><h3>Early warnings & planning signals</h3><p className="muted">{proactive.summary}</p></div><span className="ok">LOCAL ANALYSIS</span></div>
-              {proactive.signals.length ? proactive.signals.map(signal => <div className="list-row" key={signal.id}><span className="grow"><b>{signal.title}</b><small>{signal.area} · {signal.detail}</small></span><em className={signal.priority === "high" ? "high" : ""}>{signal.priority}</em></div>) : <p className="muted">No current warning signals. Add task dates, study deadlines and check-ins to improve planning coverage.</p>}
-              <h3>Tomorrow's preparation</h3>
-              <div className="list-row"><span className="grow">Open tasks</span><b>{proactive.tomorrow.openTasks}</b></div>
-              <div className="list-row"><span className="grow">Study deadlines</span><b>{proactive.tomorrow.studyDeadlines}</b></div>
-              {proactive.tomorrow.suggestions.length ? proactive.tomorrow.suggestions.map((item, i) => <div className="list-row" key={i}><span className="grow">{item}</span></div>) : <p className="muted">No dated items recorded for tomorrow.</p>}
-              <div className="actions" style={{marginTop:12}}>
-                <button className="secondary" disabled={busy} onClick={() => send("Prepare a balanced plan for tomorrow using my available tasks, study deadlines, recovery check-ins and priorities. Identify conflicts, explain assumptions and ask before changing anything.", { deep: true })}>Ask Central Brain to prepare tomorrow</button>
-                <button className="secondary" disabled={busy} onClick={() => send("Review the next seven days for schedule conflicts, deadline clusters and workload risks. Give me a practical plan without changing my records.", { deep: true })}>Review next 7 days</button>
-              </div>
-              <p className="muted">{proactive.limitations.join(" ")}</p>
-            </div>
-            <h2>Personal Intelligence</h2>
-            <div className="grid">
-              <div className="card"><h3>Progress signals</h3>
-                <div className="list-row"><span className="grow">Tasks completed this week</span><b>{intelligence.progress.tasksCompletedThisWeek}</b></div>
-                <div className="list-row"><span className="grow">Study items completed this week</span><b>{intelligence.progress.studyItemsCompletedThisWeek}</b></div>
-                <div className="list-row"><span className="grow">Goals in progress</span><b>{intelligence.progress.goalsStarted}/{intelligence.progress.openGoals}</b></div>
-                <div className="list-row"><span className="grow">Recent logged sleep average</span><b>{intelligence.progress.recentSleepAverageHours === null ? "—" : `${intelligence.progress.recentSleepAverageHours.toFixed(1)} h`}</b></div>
-              </div>
-              <div className="card"><h3>Adaptive recommendations</h3>
-                {intelligence.insights.length ? intelligence.insights.map(x => <div className="list-row" key={x.id}><span className="grow"><b>{x.title}</b><small>{x.detail}</small></span></div>) : <p className="muted">Add a few task, goal and check-in updates to build useful patterns. No assumptions are made when data is missing.</p>}
-                {intelligence.nextActions.map(x => <div className="list-row" key={x}><span className="grow">{x}</span></div>)}
-              </div>
-            </div>
-            <h2>Your patterns</h2>
-            <div className="card">{patterns.length ? patterns.map(p => <div className="list-row" key={p.title + p.detail}><span className="grow"><b>{p.title}:</b> {p.detail}</span></div>) : <p className="muted">Not enough history yet. Patterns appear after a week or two of logging.</p>}</div>
-            <p className="muted">Recommendation feedback: {intelligence.feedback.helpful} helpful · {intelligence.feedback.notHelpful} not helpful. Feedback adjusts recommendation density; it is stored locally and does not train an external model.</p>
-          </>}
-
-          {page === "agents" && ["work", "health", "personal"].includes(hub) && <More d={d} setData={setData} show={hub} />}
+          {page === "life" && lifeView === "automation" && <><div className="page-intro">{head("Automation Studio", "Smart task preparation, conflict checks and approval-controlled actions.")}</div><LifeModules d={d} setData={setData} notify={setToast} view="automation" /></>}
+          {page === "life" && lifeView === "tools" && <><div className="page-intro">{head("Personal tools", "Helpful calculators, notes and small utilities.")}</div><More d={d} setData={setData} show="all" /></>}
+          {page === "insights" && <><div className="page-intro">{head("Life insights", "Understand your progress using the information you have recorded.")}</div><LifeModules d={d} setData={setData} notify={setToast} view="analytics" /></>}
 
           {page === "settings" && <>
             {head("Settings & Privacy", "AI modes, permissions, backups and security.")}
-            <h2>External integrations · Phase 7</h2>
+            <h2>Connected services</h2>
             <div className="card settings">
               <p className="muted">Google Calendar, Gmail and Google Tasks authentication/connectors are intentionally not included. Life-OS does not request Google sign-in or store Google tokens.</p>
               <div className="between"><b><CloudSun size={15}/> Weather & location</b><button className="secondary" disabled={integrationBusy} onClick={checkWeather}>Check local weather</button></div>
               <p className="muted">Uses device location only after permission and Open-Meteo weather data. Coordinates are used for the request and are not saved.</p>
               {(weatherSummary || d.settings.sky) && <small>{weatherSummary || d.settings.sky} · {d.settings.weatherUpdatedAt ? new Date(d.settings.weatherUpdatedAt).toLocaleString() : "Previously checked"}</small>}
               {integrationStatus && <p className="muted" role="status">{integrationStatus}</p>}
-              <p className="muted">Other private account integrations are not enabled. No Google or third-party account authentication is configured.</p>
+              <p className="muted">Email and password account access is supported when the Supabase project is configured. External account connectors are separate and are not connected.</p>
             </div>
-            <h2>Long-term memory · Phase 8</h2>
+            <h2>Personal memory</h2>
             <div className="card settings">
               <p className="muted">Memories are encrypted with your local vault. Private memories never enter AI context. Only memories explicitly marked Shareable can be retrieved for online AI, and only when Personal goals sharing is enabled.</p>
               <form className="actions" onSubmit={e => { e.preventDefault(); addMemory(); }}>
@@ -509,15 +572,24 @@ export default function App() {
               {searchMemories(d.memory, memorySearch, 100).map(row => <div className="list-row" key={row.id}><span className="grow"><b>{row.category}</b> · {row.text}<small>{row.scope === "private" ? "Private · never sent to AI" : "Shareable · requires Personal sharing permission"}</small></span><button className="icon-btn" title="Edit memory" onClick={() => editMemory(row)}><Pencil size={13}/></button><button className="icon-btn" title="Delete memory" onClick={() => remove("memory", row.id)}><Trash2 size={13}/></button></div>)}
               {!d.memory.length && <p className="muted">No memories saved yet.</p>}
             </div>
-            <h2>Adaptive learning · Phase 9</h2>
+            <h2>Adaptive guidance</h2>
             <div className="card settings">
               <Setting title="Adaptive recommendations" detail="Use your explicit feedback and records entered in Life-OS to refine recommendation guidance. Analysis stays local; it does not train an external model." value={d.settings.adaptiveEnabled !== false} change={v => settings({ adaptiveEnabled: v })} />
               {d.settings.adaptiveEnabled !== false && buildAdaptiveSummary(d).observations.map((item, index) => <div className="list-row" key={index}>{item}</div>)}
             </div>
-            <h2>Online AI & account access</h2>
-            <div className="card settings">
-              <p className="muted">Account authentication is intentionally disabled in this build. Online AI and private account connectors remain off; the Central Brain, specialist agents, local memory, adaptive analysis and voice features continue to work on-device.</p>
-              <Setting title="Online AI mode" detail="Unavailable while account authentication is disabled. No sign-in, sign-up or Google authorization is provided." value={false} change={v => { if (v) setToast("Online AI is disabled because authentication was intentionally removed."); settings({ online: false }); }} />
+            <h2>Account & online access</h2>
+            <div className="card settings account-card">
+              <div className="account-state"><span className={authSession ? "account-avatar signed-in" : "account-avatar"}>{authSession ? <ShieldCheck size={22}/> : <LogIn size={22}/>}</span><div className="grow"><b>{authSession ? "Account connected" : "Local account only"}</b><small>{authSession?.user?.email || (authReady ? "Sign in to unlock online services." : "Checking account session…")}</small></div><span className={authSession ? "state-pill good" : "state-pill"}>{authSession ? "Signed in" : "Signed out"}</span></div>
+              {!authSession && <>
+                {!hasAuthConfiguration() ? <div className="config-note"><b>Account setup required</b><p>Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> in the build environment. Account sessions are stored inside the encrypted local vault.</p></div> : <>
+                  <div className="fields account-fields"><label>Email address<input type="email" autoComplete="email" value={authEmail} onChange={e => setAuthEmail(e.target.value)} placeholder="you@example.com" required/></label><label>Password<input type="password" autoComplete={authMode === "signup" ? "new-password" : "current-password"} value={authPassword} onChange={e => setAuthPassword(e.target.value)} placeholder="Your account password" minLength={8} required/></label></div>
+                  <div className="actions"><button className="primary" disabled={authBusy || !authEmail.trim() || authPassword.length < 8} onClick={submitAccount}>{authBusy ? "Connecting…" : authMode === "signin" ? <><LogIn size={14}/> Sign in</> : "Create account"}</button><button className="secondary" disabled={authBusy} onClick={() => { setAuthMode(authMode === "signin" ? "signup" : "signin"); setAuthError(""); setAuthMessage(""); }}>{authMode === "signin" ? "Create an account" : "I already have an account"}</button></div>
+                </>}
+              </>}
+              {authSession && <div className="actions"><button className="secondary" disabled={authBusy} onClick={leaveAccount}><LogOut size={14}/> Sign out</button></div>}
+              {authError && <p className="form-error" role="alert">{authError}</p>}{authMessage && <p className="form-message" role="status">{authMessage}</p>}
+              <Setting title="Online AI mode" detail={!authSession ? "Sign in first. Local features remain available without an account." : !onlineWorkerReady ? "AI gateway URL is not configured in this build." : "Use the authenticated AI gateway. Only categories you explicitly enable below can be included."} value={onlineActive} change={v => { if (v && !authSession) { setToast("Sign in before enabling online mode."); return; } if (v && !onlineWorkerReady) { setToast("Configure VITE_AI_WORKER_URL before enabling online AI."); return; } settings({ online: v }); }} />
+              {!onlineWorkerReady && <p className="muted">To enable online AI, configure VITE_AI_WORKER_URL for the deployed Cloudflare Worker. Authentication alone does not activate AI services.</p>}
               {GROUPS.map(([g, title, detail]) => <Setting key={g} title={`Share with AI: ${title}`} detail={detail} value={d.settings.share[g]} change={v => settings({ share: { ...d.settings.share, [g]: v } })} />)}
               <Setting title="Notifications" detail="Task and medication reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
               <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => settings({ name: e.target.value })} /></div>
@@ -527,6 +599,14 @@ export default function App() {
                 <button className="secondary" onClick={async () => { try { await backup(d); settings({ lastBackup: today() }); } catch (e) { setToast("Export not completed: " + (e instanceof Error ? e.message : e)); } }}><Download size={14} /> Export JSON</button>
                 <label className="secondary">Import JSON <input type="file" onClick={expectAway} accept=".json,application/json" hidden onChange={async e => { const file = e.target.files?.[0]; e.target.value = ""; if (!file || !confirm("Replace all current data with this backup?")) return; try { setData(await restore(file)); setToast("Backup restored."); } catch (x) { setToast(String(x)); } }} /></label>
               </div>
+              <h3>Encrypted cloud backup</h3>
+              <p className="muted">Cloud backups contain the encrypted local vault snapshot, not readable task, health or journal records. Upload and restore are manual so one device cannot silently overwrite another device's changes.</p>
+              <div className="actions">
+                <button className="secondary" disabled={!authSession || cloudBusy} onClick={async () => { setCloudBusy(true); setCloudStatus(""); try { await uploadEncryptedCloudBackup(d); setCloudStatus("Encrypted cloud backup uploaded successfully."); settings({ lastBackup: today() }); } catch (error) { setCloudStatus(error instanceof Error ? error.message : "Cloud backup failed."); } finally { setCloudBusy(false); } }}>{cloudBusy ? "Working…" : "Back up to cloud"}</button>
+                <button className="secondary" disabled={!authSession || cloudBusy} onClick={async () => { if (!confirm("Restore the encrypted cloud backup? Current local data will be replaced after the backup is decrypted.")) return; setCloudBusy(true); setCloudStatus(""); try { const restored = await restoreEncryptedCloudBackup(); setData(restored); setCloudStatus("Cloud backup restored. Online mode remains off until you enable it again."); } catch (error) { setCloudStatus(error instanceof Error ? error.message : "Cloud restore failed."); } finally { setCloudBusy(false); } }}>Restore from cloud</button>
+              </div>
+              {!authSession && <p className="muted">Sign in before using encrypted cloud backup.</p>}
+              {cloudStatus && <p className={cloudStatus.toLowerCase().includes("failed") || cloudStatus.toLowerCase().includes("not ") ? "form-error" : "form-message"} role="status">{cloudStatus}</p>}
               <div className="row"><b>Clear local data</b><button className="danger" onClick={() => { if (confirm("Delete all LIFE OS data? Export a backup first.")) { clearData(); setData(initial); } }}><Trash2 size={14} /> Clear data</button></div>
             </div>
             <h2>My Style</h2>
@@ -549,7 +629,7 @@ export default function App() {
                 {profileField("skin", "Skin type and concerns")}
               </div>
             </div>
-            <h2>Voice & conversational AI · Phase 10</h2>
+            <h2>Voice controls</h2>
             <div className="card settings">
               <p className="muted">Voice input uses the device/browser speech-recognition engine when available. It fills the message box only; you must review and press Send. Assistant responses can already be spoken using the Listen buttons. Speech recognition availability depends on Android WebView/browser support and microphone permission.</p>
               <div className="actions"><button className="secondary" onClick={toggleVoice}>{listening ? <MicOff size={14}/> : <Mic size={14}/>} {listening ? "Stop listening" : "Test voice input"}</button></div>

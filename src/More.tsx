@@ -26,11 +26,10 @@ export default function More({ d, setData, show }: { d: Data; setData: Dispatch<
   d.expenses.filter(x => x.date?.startsWith(month)).forEach(x => { const c = x.category || "Uncategorised"; cats[c] = (cats[c] || 0) + Number(x.amount || 0); });
   const n = Number(years) * 12, r = Number(rate) / 1200, m = Number(monthly);
   const future = r ? m * ((Math.pow(1 + r, n) - 1) / r) : m * n;
-  const water = of("water").filter(l => l.date === today()).length;
   const skinDone = (step: string) => of("skin").find(l => l.date === today() && l.step === step);
 
   return <>
-    {show === "personal" && <div className="card"><h3>Money guide</h3>
+    {(show === "personal" || show === "all") && <div className="card"><h3>Money guide</h3>
       <p>This month: income ₹{income}, spent ₹{spent}, left ₹{income - spent}.</p>
       {income > 0 && <p>50/30/20 starting point: needs ₹{Math.round(income * 0.5)}, wants ₹{Math.round(income * 0.3)}, savings ₹{Math.round(income * 0.2)}.</p>}
       {Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([c, v]) => <div className="list-row" key={c}>{c}: ₹{v}</div>)}
@@ -43,15 +42,15 @@ export default function More({ d, setData, show }: { d: Data; setData: Dispatch<
       </div>
       {m > 0 && <p>You put in ₹{Math.round(m * n)}; illustration of value: ₹{Math.round(future)}. Returns are not guaranteed.</p>}
     </div>}
-    {show === "personal" && <div className="card"><h3>Before you invest</h3>
+    {(show === "personal" || show === "all") && <div className="card"><h3>Before you invest</h3>
       {["Do I have an emergency fund?", "Do I understand how this earns money?", "Can I afford to lose part of it?", "Have I checked fees and official filings?", "Am I acting on a tip or hype?"].map(q => <div className="list-row" key={q}>{q}</div>)}
       <p><a href="https://investor.sebi.gov.in" target="_blank" rel="noreferrer">SEBI investor education</a> · <a href="https://www.nseindia.com" target="_blank" rel="noreferrer">NSE India</a></p>
     </div>}
-    {show === "work" && <div className="card"><h3>Don’t let me forget</h3>
+    {(show === "work" || show === "all") && <div className="card"><h3>Don’t let me forget</h3>
       <div className="actions"><input placeholder="e.g. Certificate is in the blue folder" value={thing} onChange={e => setThing(e.target.value)} /><button className="secondary" onClick={() => { if (thing.trim()) { add({ kind: "memo", text: thing.trim() }); setThing(""); } }}>Save</button></div>
       {of("memo").map(l => <div className="list-row" key={l.id}>{l.text} <button className="icon-btn" onClick={() => drop(l.id)}>×</button></div>)}
     </div>}
-    {show === "personal" && <div className="card"><h3>Social media planner</h3>
+    {(show === "personal" || show === "all") && <div className="card"><h3>Social media planner</h3>
       <p className="muted">Idea: {IDEAS[new Date().getDate() % IDEAS.length]}</p>
       <div className="actions"><input placeholder="Write a draft" value={post} onChange={e => setPost(e.target.value)} /><button className="secondary" onClick={() => { if (post.trim()) { add({ kind: "post", text: post.trim(), posted: false }); setPost(""); } }}>Save draft</button></div>
       {of("post").map(l => <div className="list-row" key={l.id}>{l.text} {l.posted ? "· posted" : ""}
@@ -62,12 +61,9 @@ export default function More({ d, setData, show }: { d: Data; setData: Dispatch<
         </div>
       </div>)}
     </div>}
-    {show === "health" && <div className="card"><h3>Skin routine</h3>
+    {(show === "health" || show === "all") && <div className="card"><h3>Skin routine</h3>
       {SKIN.map(s => <div className="row" key={s}><input type="checkbox" checked={!!skinDone(s)} onChange={() => { const x = skinDone(s); if (x) drop(x.id); else add({ kind: "skin", step: s }); }} /><span>{s}</span></div>)}
       <p className="muted">Patch-test new products. See a dermatologist for pain, spreading rash or lasting changes.</p>
-    </div>}
-    {show === "health" && <div className="card"><h3>Water today: {water} glass(es)</h3>
-      <button className="secondary" onClick={() => add({ kind: "water" })}>+ 1 glass</button>
     </div>}
   </>;
 }

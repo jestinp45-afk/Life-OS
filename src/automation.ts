@@ -54,7 +54,7 @@ export function runAutomationRules(data: Data, now = new Date()) {
   const events: any[] = [];
   const tasks = data.tasks.map(t => {
     const rule = rules.find((r: any) => r.enabled && r.trigger === "overdue" && !t.done && t.due < today());
-    if (!rule || t.automationHandled) return t;
+    if (!rule || t.automationHandled === today()) return t;
     events.push({ id: `${rule.id}:${t.id}:${today()}`, ruleId: rule.id, taskId: t.id, status: "suggested", createdAt: now.toISOString(), message: `Review overdue task: ${t.title}` });
     return { ...t, automationHandled: today() };
   });
