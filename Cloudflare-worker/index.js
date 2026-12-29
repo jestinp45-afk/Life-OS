@@ -28,6 +28,21 @@ const AGENTS = {
   privacy: "Privacy & Security: explain data sharing and safe habits.",
 };
 
+function safeMemoryPacket(packet) {
+  if (!packet || typeof packet !== "object") return { known: [], inferred: [], unknown: ["No permitted personal memory was supplied."], askBeforeAssuming: true };
+  const clean = (rows, inferred = false) => (Array.isArray(rows) ? rows : []).slice(0, 12).flatMap(row => {
+    if (!row || typeof row !== "object" || row.sensitive === true) return [];
+    // Free-form memory text must carry explicit shareable scope and remote-use consent.
+    if (typeof row.text === "string" && (row.scope !== "shareable" || row.allowRemoteUse !== true || row.certainty === "needs_confirmation")) return [];
+    if (row.certainty === "needs_confirmation") return [];
+    const text = typeof row.text === "string" ? row.text.slice(0, 1000) : "";
+    const value = typeof row.value === "string" ? row.value.slice(0, 500) : "";
+    if (!text && !value) return [];
+    return [{ ...(text ? { text } : { value }), ...(typeof row.field === "string" ? { field: row.field.slice(0, 80) } : {}), ...(typeof row.category === "string" ? { category: row.category.slice(0, 40) } : {}), origin: inferred ? "pattern" : (row.origin === "assistant_suggested" ? "assistant_suggested" : "user_stated"), certainty: inferred ? "inferred" : "confirmed" }];
+  });
+  return { known: clean(packet.known), inferred: clean(packet.inferred, true), unknown: (Array.isArray(packet.unknown) ? packet.unknown : []).slice(0, 8).map(x => String(x).slice(0, 240)), askBeforeAssuming: true };
+}
+
 function systemPrompt(body) {
   const role = body.coordinationMode ? "You are the LIFE OS Central Brain and the single coordinator of all specialist input. You do not permit agents to call, message, or access one another directly." : (Object.prototype.hasOwnProperty.call(AGENTS, body.agent) ? `You are acting as this LIFE OS agent: ${AGENTS[body.agent]}` : "You are the LIFE OS Central Brain, balancing all areas of the user's life.");
   return [
@@ -396,11 +411,19 @@ export default {
     try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
     if (typeof body?.message !== "string" || !body.message.trim() || body.message.length > 8000) return out({ error: "Invalid message" }, 400);
     if (body.agent !== undefined && !Object.prototype.hasOwnProperty.call(AGENTS, body.agent)) return out({ error: "Unknown agent" }, 400);
+    // Enforce the memory boundary again at the gateway. A modified client cannot
+    // label private/sensitive/uncertain records as confirmed remote memories.
+    body.memory = safeMemoryPacket(body.memory);
+    const allowedGroups = new Set(Array.isArray(body.sharedGroups) ? body.sharedGroups.filter(x => ["tasks", "study", "health", "money", "personal", "documents"].includes(x)) : []);
+    body.history = (Array.isArray(body.history) ? body.history : []).filter(m =>
+      (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string" &&
+      Array.isArray(m.shared) && m.shared.includes("online-chat") &&
+      m.shared.every(group => group === "online-chat" || allowedGroups.has(group))
+    ).slice(-8);
     const system = systemPrompt(body);
     if (system.length > 60000) return out({ error: "Too much data to send. Share fewer categories." }, 400);
     const history = (Array.isArray(body.history) ? body.history.slice(-8) : [])
-      .filter(m => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
-      .map(m => ({ role: m.role, content: m.content.slice(0, 2000) }));
+      .map(m => ({ role: m.role, content: m.content.slice(0, 1800) }));
     const model = body.deep ? env.AI_MODEL_DEEP || env.AI_MODEL : env.AI_MODEL;
     let reply;
     try {
