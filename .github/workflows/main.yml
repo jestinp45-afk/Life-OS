@@ -19,6 +19,8 @@ jobs:
       - run: npm run build
       - run: npx cap add android
       - run: npx cap sync android
+      - name: Apply native Android voice and background runtime
+        run: bash native/scripts/apply-android-native.sh
       - name: Block Android cloud backup
         run: |
           M=android/app/src/main/AndroidManifest.xml
