@@ -112,3 +112,54 @@ export function buildProactiveBrief(data: Data, startDate = today(), horizonDays
     limitations: ["Uses only information already stored in Life-OS on this device.", "Schedule collisions require matching recorded start times; task durations and travel time are not available.", "Signals are rule-based planning prompts, not medical, financial or deadline guarantees. Nothing is changed automatically."]
   };
 }
+
+
+export type ProactiveKind = "morning" | "evening" | "weekly";
+
+/** Builds a conversational check-in from recorded data without changing records. */
+export function buildProactiveConversation(data: Data, kind: ProactiveKind, now = new Date()): string {
+  const date = today();
+  const openTasks = (data.tasks || []).filter(t => !t.done);
+  const dueToday = openTasks.filter(t => t.due === date);
+  const overdue = openTasks.filter(t => validDate(t.due) && t.due < date);
+  const completedToday = (data.tasks || []).filter(t => t.done && t.completedOn === date);
+  const studyOpen = (data.study || []).filter((x: any) => !x.done);
+  const goals = (data.goals || []).filter((g: any) => Number(g.progress || 0) < 100);
+  const recent = (data.proactiveHistory || []).slice(0, 8);
+  const recentFollowups = recent.filter((x: any) => x.kind === kind).length;
+  const dayLabel = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  if (kind === "morning") return [
+    `Start my morning check-in for ${dayLabel}. Speak naturally and ask one question at a time.`,
+    `Recorded commitments: ${dueToday.length} tasks due today; ${overdue.length} overdue; ${studyOpen.length} unfinished study items; ${goals.length} active goals.`,
+    `Today's tasks: ${dueToday.slice(0, 8).map(t => `${t.title} at ${t.time || "unspecified time"}`).join("; ") || "No tasks due today."}`,
+    "Ask how I am feeling, what is most important today, whether any commitments have changed, and what might get in the way. Help me choose realistic priorities. Do not create, move or delete records unless I explicitly approve. Distinguish recorded facts from assumptions."
+  ].join("\n\n");
+  if (kind === "evening") return [
+    `Start my evening review for ${dayLabel}. Ask one question at a time and be supportive, not judgemental.`,
+    `Recorded today: ${completedToday.length} tasks completed; ${dueToday.length} tasks still due today; ${overdue.length} overdue tasks.`,
+    `Completed: ${completedToday.slice(0, 10).map(t => t.title).join("; ") || "No completed tasks were recorded today."}`,
+    `Still open: ${dueToday.slice(0, 10).map(t => t.title).join("; ") || "No tasks currently marked due today."}`,
+    "Ask what went well, what remains unfinished, what caused difficulty, whether any deadlines need attention, and what should be carried into tomorrow. Prepare a suggested plan, but ask before changing any records."
+  ].join("\n\n");
+  const weekStartDate = addDays(date, -6);
+  const completedWeek = (data.tasks || []).filter(t => t.done && validDate(t.completedOn) && t.completedOn >= weekStartDate && t.completedOn <= date);
+  const createdOrDueWeek = (data.tasks || []).filter(t => validDate(t.due) && t.due >= weekStartDate && t.due <= date);
+  const feedback = (data.feedback || []).slice(0, 20);
+  return [
+    `Start my weekly life review for the seven days ending ${dayLabel}. Ask one question at a time.`,
+    `Recorded weekly activity: ${completedWeek.length} tasks completed; ${createdOrDueWeek.length} tasks with due dates this week; ${overdue.length} currently overdue; ${studyOpen.length} unfinished study items; ${goals.length} active goals.`,
+    `Recent feedback records available: ${feedback.length}.`,
+    "Identify patterns only when supported by records. Review progress, unfinished work, study and career goals, routines, wellbeing check-ins and personal or spiritual goals where relevant and permitted. Ask whether my priorities have changed. Highlight uncertainty and missing information. Suggest a small number of realistic improvements and next-week priorities. Do not change records without my approval."
+  ].join("\n\n");
+}
+
+export function buildProactiveDashboard(data: Data) {
+  const brief = buildProactiveBrief(data);
+  const date = today();
+  const doneToday = (data.tasks || []).filter(t => t.done && t.completedOn === date).length;
+  const openToday = (data.tasks || []).filter(t => !t.done && t.due === date).length;
+  const overdue = (data.tasks || []).filter(t => !t.done && validDate(t.due) && t.due < date).length;
+  const studyOpen = (data.study || []).filter((x: any) => !x.done).length;
+  const activeGoals = (data.goals || []).filter((g: any) => Number(g.progress || 0) < 100).length;
+  return { brief, doneToday, openToday, overdue, studyOpen, activeGoals };
+}
