@@ -74,3 +74,7 @@ Never place a Supabase service-role key or AI provider key in frontend environme
 ## Android build signing
 
 The GitHub Actions workflow can build a first-install debug APK without extra secrets. To make later APK builds update an already-installed build, add the GitHub Actions secret `DEBUG_KEYSTORE_BASE64` containing a stable Android debug keystore encoded as base64. Keep it private and do not commit it. A store release needs a proper release key.
+
+## Phase 5 — Social media integrations
+
+The official social-platform workspace is available under **My Life → Tools → Social media**. It includes Meta and YouTube OAuth connection flows, encrypted server-side token storage (Cloudflare D1), local content drafts and planned times, basic platform analytics, and user-confirmed Facebook Page / Instagram photo / WhatsApp Business actions. Direct YouTube video upload and automatic scheduled publishing are not enabled. Complete the Cloudflare and provider setup in `docs_PHASE_5_SOCIAL_MEDIA_INTEGRATIONS.md` before enabling the feature.

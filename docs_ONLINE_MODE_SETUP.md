@@ -4,12 +4,11 @@ Life-OS remains local-first. The local vault passphrase is separate from the acc
 
 ## Frontend configuration
 
-1. Copy `.env.example` to `.env.local` for local builds.
+1. Copy `.env.example` to `.env.local`.
 2. Set `VITE_SUPABASE_URL` to the Supabase project URL.
-3. Set `VITE_SUPABASE_ANON_KEY` to the project's public anon/publishable key. Never use a service-role key in the app.
+3. Set `VITE_SUPABASE_ANON_KEY` to the project's public/anon key. Never use a service-role key in the app.
 4. Set `VITE_AI_WORKER_URL` to the deployed Cloudflare Worker base URL, without a trailing slash.
-5. For GitHub Actions Android builds, add repository secrets named `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (or repository variables with those exact names). The workflow injects them before `npm run build` and stops with a clear error if either is missing.
-6. Rebuild the web or Android app after changing environment values. Existing APKs do not receive newly added values.
+5. Rebuild the web or Android app after changing environment values.
 
 The account screen provides email/password sign-in and registration. Google OAuth is not implemented. Supabase email confirmation and password policies remain controlled by the Supabase project settings.
 
