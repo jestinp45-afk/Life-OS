@@ -318,3 +318,9 @@ select option { color: var(--text); background: var(--panel); }
 .heat-cell.level-1 { color: var(--text); background: linear-gradient(135deg, rgba(142, 97, 255, .24), rgba(55, 133, 221, .18)); }
 .heat-cell.level-2 { color: #fff; border-color: transparent; background: linear-gradient(135deg, #875cff, #438ce4, #26a9b4); }
 .heat-cell.level-3 { color: #fff; border-color: transparent; background: linear-gradient(130deg, #8957ee, #2d9cbd 52%, #26b68b); box-shadow: 0 5px 16px rgba(76, 117, 218, .18); }
+
+/* Phase 1: foreground conversational voice controls */
+.voice-session-controls { align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.voice-speed { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+.voice-speed select { min-width: 92px; width: auto; padding: 8px 10px; }
+.voice-status { margin: 4px 0 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }

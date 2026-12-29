@@ -23,7 +23,7 @@ import type { Data, AgentId, Task, Action, Profile } from "./types";
 import { getWeather } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
-import { startVoiceCapture, resolveSpeechLanguage } from "./voice";
+import { startVoiceSession, resolveSpeechLanguage } from "./voice";
 import LifeModules from "./LifeModules";
 import { askOnline } from "./agents/online";
 import { hasAuthConfiguration, initAuth, signInWithEmail, signOutAccount, signUpWithEmail, subscribeToAuthChanges, getAuthSession, type AuthSession } from "./auth";
@@ -79,7 +79,16 @@ export default function App() {
   const [integrationStatus, setIntegrationStatus] = useState("");
   const [weatherSummary, setWeatherSummary] = useState("");
   const [listening, setListening] = useState(false);
+  const [supportedVoices, setSupportedVoices] = useState<Array<{ name: string; lang: string }>>([]);
   const voiceStopRef = useRef<(() => void) | null>(null);
+  const voiceActiveRef = useRef(false);
+  const voiceLanguageRef = useRef("en-IN");
+  const voiceRateRef = useRef(1);
+  const busyRef = useRef(false);
+  const voiceQueueRef = useRef<string[]>([]);
+  const voiceSendRef = useRef<(text: string, language: string) => void>(() => {});
+  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); };
+  voiceRateRef.current = d.settings.voiceRate ?? 1;
   const intelligence = buildPersonalIntelligence(d);
   const proactive = buildProactiveBrief(d);
 
@@ -113,7 +122,14 @@ export default function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => save(d), [d]);
-  useEffect(() => () => { voiceStopRef.current?.(); }, []);
+  useEffect(() => () => { voiceActiveRef.current = false; voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; TextToSpeech.stop().catch(() => {}); }, []);
+  useEffect(() => {
+    let active = true;
+    TextToSpeech.getSupportedVoices().then(result => {
+      if (active) setSupportedVoices((result.voices || []).map(v => ({ name: v.name, lang: v.lang })));
+    }).catch(() => { if (active) setSupportedVoices([]); });
+    return () => { active = false; };
+  }, []);
   // An unfinished form survives the auto-lock.
   const [draftRead, setDraftRead] = useState(false);
   useEffect(() => {
@@ -131,7 +147,14 @@ export default function App() {
   }, [draftRead, modal, form]);
   useEffect(() => {
     // Refresh dates and reminders when the app comes back to the front, and after midnight.
-    const onShow = () => { if (document.visibilityState === "visible") { setDay(today()); setWake(n => n + 1); } };
+    const onShow = () => {
+      if (document.visibilityState === "visible") { setDay(today()); setWake(n => n + 1); }
+      else if (voiceActiveRef.current) {
+        voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; setVoiceActive(false);
+        TextToSpeech.stop().catch(() => {});
+        setToast("Voice session paused because Life-OS moved to the background.");
+      }
+    };
     document.addEventListener("visibilitychange", onShow);
     const timer = setInterval(() => setDay(today()), 60000);
     return () => { document.removeEventListener("visibilitychange", onShow); clearInterval(timer); };
@@ -185,12 +208,13 @@ export default function App() {
 
   const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean } = {}) => {
     const msg = (preset ?? q).trim();
-    if (!msg || busy) return;
+    if (!msg || busyRef.current) return;
     const messageShare = onlineActive ? ["online-chat", ...sharedGroups(d, options.agent)] : [];
     setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared: messageShare }].slice(-200) }));
     if (!preset) setQ("");
     setPage("intelligence");
     setIntelligenceView("brain");
+    busyRef.current = true;
     setBusy(true);
     let reply = "";
     let suggestions: Action[] = [];
@@ -228,7 +252,13 @@ export default function App() {
     }
     const agentName = AGENTS.find(a => a.id === options.agent)?.name;
     setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: assistantShare }].slice(-200) }));
+    if (voiceActiveRef.current) {
+      TextToSpeech.speak({ text: reply, lang: voiceLanguageRef.current || resolveSpeechLanguage(d.settings.profile.language, navigator.language), rate: voiceRateRef.current, ...(typeof d.settings.voiceIndex === "number" && d.settings.voiceIndex >= 0 ? { voice: d.settings.voiceIndex } : {}) }).catch(() => setToast("The reply was received, but spoken playback is unavailable."));
+    }
+    busyRef.current = false;
     setBusy(false);
+    const nextVoiceTurn = voiceQueueRef.current.shift();
+    if (nextVoiceTurn && voiceActiveRef.current) setTimeout(() => voiceSendRef.current(nextVoiceTurn, voiceLanguageRef.current), 0);
   };
 
   // Nothing the AI suggests is saved until it is approved here.
@@ -282,10 +312,40 @@ export default function App() {
     catch (error) { setIntegrationStatus(error instanceof Error ? error.message : String(error)); }
     finally { setIntegrationBusy(false); }
   };
+  voiceSendRef.current = (text, language) => {
+    voiceLanguageRef.current = language;
+    if (busyRef.current) { voiceQueueRef.current.push(text); return; }
+    // Navigation phrases are handled locally; other speech is sent to Central Brain.
+    const command = text.trim().toLowerCase();
+    const destinations: Array<[RegExp, string, string]> = [
+      [/^(open|go to|show) (home|dashboard)$/, "home", "Home"],
+      [/^(open|go to|show) (planner|my life|tasks)$/, "life", "My Life"],
+      [/^(open|go to|show) (settings)$/, "settings", "Settings"],
+      [/^(open|go to|show) (central brain|intelligence|chat)$/, "intelligence", "Intelligence"],
+      [/^(open|go to|show) (insights|reports)$/, "insights", "Insights"],
+    ];
+    const destination = destinations.find(([pattern]) => pattern.test(command));
+    if (destination) { setPage(destination[1]); setToast(`Opening ${destination[2]}.`); return; }
+    void send(text);
+  };
   const toggleVoice = () => {
-    if (listening) { voiceStopRef.current?.(); voiceStopRef.current = null; setListening(false); return; }
-    setListening(true);
-    voiceStopRef.current = startVoiceCapture(text => { setQ(text); setToast("Voice captured. Review the text and press Send when ready."); }, message => { setToast(message); setListening(false); }, () => { setListening(false); voiceStopRef.current = null; }, d.settings.profile.language);
+    if (voiceActiveRef.current) {
+      voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; setVoiceActive(false);
+      TextToSpeech.stop().catch(() => {});
+      setToast("Voice conversation ended.");
+      return;
+    }
+    voiceLanguageRef.current = resolveSpeechLanguage(d.settings.profile.language, navigator.language);
+    setVoiceActive(true);
+    setPage("intelligence"); setIntelligenceView("brain");
+    setToast("Voice conversation active. Speak naturally; replies will be spoken automatically.");
+    voiceStopRef.current = startVoiceSession({
+      onText: (text, language) => voiceSendRef.current(text, language),
+      onSpeechStart: () => { if (voiceActiveRef.current) TextToSpeech.stop().catch(() => {}); },
+      onLanguage: language => { voiceLanguageRef.current = language; },
+      onError: message => { setToast(message); if (/permission|unavailable/i.test(message)) { setVoiceActive(false); voiceStopRef.current = null; } },
+      onEnd: () => { if (voiceActiveRef.current) setVoiceActive(false); voiceStopRef.current = null; },
+    }, d.settings.profile.language, 1050);
   };
   const addMemory = () => {
     if (!memo.trim()) return;
@@ -401,7 +461,7 @@ export default function App() {
       <main>
         <header>
           <div><b>{NAV.find(x => x[0] === page)?.[1] || "Home"}</b><small>{new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</small></div>
-          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
+          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span>{listening && <span className="connection-chip online">Voice active</span>}<button className="profile-chip" onClick={toggleVoice} aria-label={listening ? "End voice conversation" : "Start voice conversation"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>}</button><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
         </header>
         <section>
           {page === "home" && <>
@@ -434,7 +494,7 @@ export default function App() {
                     <small>{m.role === "user" ? "YOU" : (m.agent || "Central Brain").toUpperCase()}</small>
                     <p>{m.content}</p>
                     {m.role === "assistant" && <div className="actions">
-                      <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: resolveSpeechLanguage(d.settings.profile.language, navigator.language) }).catch(() => setToast("Voice is not available."))}>Listen</button>
+                      <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: resolveSpeechLanguage(d.settings.profile.language, navigator.language), rate: d.settings.voiceRate ?? 1, ...(typeof d.settings.voiceIndex === "number" && d.settings.voiceIndex >= 0 ? { voice: d.settings.voiceIndex } : {}) }).catch(() => setToast("Voice is not available."))}>Listen</button>
                       <button className="secondary" aria-label="This response was helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "helpful") })}>Helpful</button>
                       <button className="secondary" aria-label="This response was not helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "not-helpful") })}>Not helpful</button>
                     </div>}
@@ -451,7 +511,13 @@ export default function App() {
                 ))}
                 {busy && <p>Thinking…</p>}
               </div>
-              <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button type="button" className="secondary" aria-label={listening ? "Stop voice input" : "Start voice input"} onClick={toggleVoice}>{listening ? <MicOff size={16} /> : <Mic size={16} />}</button><button className="primary"><Send size={16} /></button></form>
+              <div className="actions voice-session-controls">
+                <button type="button" className={listening ? "primary" : "secondary"} aria-pressed={listening} onClick={toggleVoice}>{listening ? <MicOff size={16} /> : <Mic size={16} />} {listening ? "End voice conversation" : "Start voice conversation"}</button>
+                <label className="voice-speed">Speaking speed <select value={d.settings.voiceRate ?? 1} onChange={e => settings({ voiceRate: Number(e.target.value) })}><option value={0.8}>Slow</option><option value={1}>Normal</option><option value={1.15}>Fast</option><option value={1.3}>Faster</option></select></label>
+                <label className="voice-speed">Voice <select value={d.settings.voiceIndex ?? -1} onChange={e => settings({ voiceIndex: Number(e.target.value) })}><option value={-1}>System default</option>{supportedVoices.map((v, i) => <option key={`${v.name}-${v.lang}-${i}`} value={i}>{v.name} ({v.lang})</option>)}</select></label>
+              </div>
+              {listening && <p className="muted voice-status" role="status">Listening during this foreground session · automatic turn detection · spoken replies enabled · say something to interrupt playback.</p>}
+              <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button className="primary"><Send size={16} /></button></form>
               <small className="muted">AI can be wrong. Check important advice. Nothing is saved without your approval.</small>
             </div>
             <div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={() => run()}>Run all agents</button></div>
@@ -616,7 +682,7 @@ export default function App() {
                 {profileField("about", "About me and my goals")}
                 {profileField("tone", "Tone", "text", ["Encouraging", "Gentle", "Direct"])}
                 {profileField("length", "Answer length", "text", ["Short", "Medium", "Detailed"])}
-                {profileField("language", "Language")}
+                {profileField("language", "Preferred voice and response language", "text", ["Auto detect", "English", "Malayalam", "Hindi", "Tamil"])}
                 {profileField("wake", "I wake at", "time")}
                 {profileField("sleep", "I sleep at", "time")}
                 {profileField("focus", "My best focus time")}
@@ -632,7 +698,7 @@ export default function App() {
             <h2>Voice controls</h2>
             <div className="card settings">
               <p className="muted">Voice input uses the device/browser speech-recognition engine when available. It fills the message box only; you must review and press Send. Assistant responses can already be spoken using the Listen buttons. Speech recognition availability depends on Android WebView/browser support and microphone permission.</p>
-              <div className="actions"><button className="secondary" onClick={toggleVoice}>{listening ? <MicOff size={14}/> : <Mic size={14}/>} {listening ? "Stop listening" : "Test voice input"}</button></div>
+              <div className="actions"><button className="secondary" onClick={toggleVoice}>{listening ? <MicOff size={14}/> : <Mic size={14}/>} {listening ? "End voice conversation" : "Start voice conversation"}</button></div>
             </div>
             <p className="muted">Data and backups are encrypted with your passphrase. The app locks after a minute in the background.</p>
           </>}
