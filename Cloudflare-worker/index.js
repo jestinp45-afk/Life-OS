@@ -177,6 +177,45 @@ async function retrieveEvidence(agent, query) {
   return { agent, query: q, sources: items.slice(0, 8), notice: items.length ? undefined : "No matching source records were returned. Do not invent evidence; offer official source links instead." };
 }
 
+
+const socialProviderConfig = (provider, env) => {
+  if (provider === "meta") return { clientId: env.META_APP_ID, clientSecret: env.META_APP_SECRET, authorize: "https://www.facebook.com/v22.0/dialog/oauth", token: "https://graph.facebook.com/v22.0/oauth/access_token", scopes: ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "read_insights", "instagram_basic", "instagram_content_publish", "instagram_manage_insights", "business_management", "whatsapp_business_management", "whatsapp_business_messaging"] };
+  if (provider === "youtube") return { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, authorize: "https://accounts.google.com/o/oauth2/v2/auth", token: "https://oauth2.googleapis.com/token", scopes: ["https://www.googleapis.com/auth/youtube.readonly", "https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/yt-analytics.readonly"] };
+  return null;
+};
+const socialRedirect = (request) => `${new URL(request.url).origin}/api/social/oauth/callback`;
+async function socialKey(env) {
+  if (!env.SOCIAL_TOKEN_ENCRYPTION_KEY || env.SOCIAL_TOKEN_ENCRYPTION_KEY.length < 32) throw Error("SOCIAL_TOKEN_ENCRYPTION_KEY must be configured with at least 32 characters.");
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(env.SOCIAL_TOKEN_ENCRYPTION_KEY));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+async function encryptSocialToken(value, env) {
+  const key = await socialKey(env), iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(value)));
+  return JSON.stringify({ iv: Array.from(iv), data: Array.from(new Uint8Array(cipher)) });
+}
+async function decryptSocialToken(value, env) {
+  const box = JSON.parse(value), key = await socialKey(env);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(box.iv) }, key, new Uint8Array(box.data));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+const socialHtml = (message, ok = true) => new Response(`<!doctype html><meta name="viewport" content="width=device-width"><title>Life-OS connection</title><style>body{font:16px system-ui;background:#10121b;color:#f5f5fa;padding:32px;max-width:560px;margin:auto}h2{color:${ok ? '#8fe0b1' : '#ff9c9c'}}</style><h2>${ok ? 'Connection complete' : 'Connection not completed'}</h2><p>${String(message).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</p><p>You can close this window and return to Life-OS.</p><script>setTimeout(()=>window.close(),1800)</script>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+async function socialConnection(env, userId, provider) {
+  const row = await env.SOCIAL_DB.prepare("SELECT * FROM social_connections WHERE user_id=? AND provider=?").bind(userId, provider).first();
+  if (!row) return null;
+  let token = await decryptSocialToken(row.token_box, env);
+  if (provider === "youtube" && token.refresh_token && token.obtained_at && token.expires_in && Date.now() > token.obtained_at + (token.expires_in - 60) * 1000) {
+    const refreshed = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: token.refresh_token, grant_type: "refresh_token" }) });
+    const fresh = await refreshed.json();
+    if (refreshed.ok && fresh.access_token) {
+      token = { ...token, access_token: fresh.access_token, expires_in: fresh.expires_in || 3600, obtained_at: Date.now() };
+      const box = await encryptSocialToken(token, env);
+      await env.SOCIAL_DB.prepare("UPDATE social_connections SET token_box=? WHERE user_id=? AND provider=?").bind(box, userId, provider).run();
+    }
+  }
+  return { row, token };
+}
+
 export default {
   async fetch(req, env) {
     const origin = req.headers.get("Origin");
@@ -194,7 +233,45 @@ export default {
     const path = new URL(req.url).pathname;
     if (path === "/health" && req.method === "GET") return out({ ok: true, service: "life-os-ai-gateway", auth: "required" });
     if (path === "/api/catalog" && req.method === "GET") return out({ ok: true, version: 1, agents: Object.keys(AGENTS), knowledgeRetrieval: "enabled-for-health-diet-study-spiritual-finance", externalActions: "user-approval-required" });
-    if (!["/api/chat", "/api/knowledge/search"].includes(path) || req.method !== "POST") return out({ error: "Not found" }, 404);
+
+    // OAuth callback is validated by a one-time, short-lived state row, not by browser-supplied user identity.
+    if (path === "/api/social/oauth/callback" && req.method === "GET") {
+      if (!env.SOCIAL_DB) return socialHtml("Social integration database is not configured.", false);
+      const u = new URL(req.url), state = u.searchParams.get("state"), code = u.searchParams.get("code"), error = u.searchParams.get("error");
+      if (error) return socialHtml("The provider declined or cancelled authorisation.", false);
+      if (!state || !code) return socialHtml("The authorisation response is incomplete.", false);
+      const pending = await env.SOCIAL_DB.prepare("SELECT * FROM social_oauth_states WHERE state=?").bind(state).first();
+      if (!pending || pending.expires_at < Date.now()) return socialHtml("This authorisation request expired. Start again from Life-OS.", false);
+      await env.SOCIAL_DB.prepare("DELETE FROM social_oauth_states WHERE state=?").bind(state).run();
+      const cfg = socialProviderConfig(pending.provider, env);
+      if (!cfg?.clientId || !cfg.clientSecret) return socialHtml("The provider client credentials are not configured on the server.", false);
+      try {
+        const tokenParams = new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, code, redirect_uri: socialRedirect(req), ...(pending.provider === "youtube" ? { grant_type: "authorization_code" } : {}) });
+        const tokenResponse = pending.provider === "meta"
+          ? await fetch(`${cfg.token}?${tokenParams.toString()}`)
+          : await fetch(cfg.token, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: tokenParams });
+        const tokenData = await tokenResponse.json();
+        if (!tokenResponse.ok || !tokenData.access_token) return socialHtml("The provider token exchange failed. Check the OAuth redirect URL and app configuration.", false);
+        let displayName = pending.provider === "youtube" ? "YouTube account" : "Meta account", accountId = "";
+        if (pending.provider === "youtube") {
+          const r = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", { headers: { Authorization: `Bearer ${tokenData.access_token}` } });
+          const j = await r.json(); displayName = j.items?.[0]?.snippet?.title || displayName; accountId = j.items?.[0]?.id || "";
+        } else {
+          const r = await fetch("https://graph.facebook.com/v22.0/me?fields=id,name", { headers: { Authorization: `Bearer ${tokenData.access_token}` } });
+          const j = await r.json(); displayName = j.name || displayName; accountId = j.id || "";
+        }
+        let finalToken = { access_token: tokenData.access_token, refresh_token: tokenData.refresh_token || "", expires_in: tokenData.expires_in || 0, obtained_at: Date.now(), token_type: tokenData.token_type || "Bearer" };
+        if (pending.provider === "meta") {
+          const longParams = new URLSearchParams({ grant_type: "fb_exchange_token", client_id: cfg.clientId, client_secret: cfg.clientSecret, fb_exchange_token: tokenData.access_token });
+          const longResponse = await fetch(`${cfg.token}?${longParams.toString()}`);
+          const longData = await longResponse.json();
+          if (longResponse.ok && longData.access_token) finalToken = { ...finalToken, access_token: longData.access_token, expires_in: longData.expires_in || finalToken.expires_in, obtained_at: Date.now() };
+        }
+        const box = await encryptSocialToken(finalToken, env);
+        await env.SOCIAL_DB.prepare("INSERT INTO social_connections(user_id,provider,account_id,display_name,token_box,connected_at) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET account_id=excluded.account_id,display_name=excluded.display_name,token_box=excluded.token_box,connected_at=excluded.connected_at").bind(pending.user_id, pending.provider, accountId, displayName, box, new Date().toISOString()).run();
+        return socialHtml(`${displayName} was connected to Life-OS.`);
+      } catch { return socialHtml("The provider could not complete the connection. Try again later.", false); }
+    }
 
     const auth = req.headers.get("Authorization") || "";
     const claims = await verifyJwt(auth.startsWith("Bearer ") ? auth.slice(7) : "", env);
@@ -202,6 +279,109 @@ export default {
     const emails = list(env.ALLOWED_EMAILS).map(x => x.toLowerCase());
     if (!emails.length) return out({ error: "ALLOWED_EMAILS is not configured" }, 503);
     if (!emails.includes(String(claims.email || "").toLowerCase())) return out({ error: "This account is not allowed" }, 403);
+
+    if (path.startsWith("/api/social/")) {
+      if (!(await withinLimit(claims.sub, env))) return out({ error: "Rate limit exceeded" }, 429);
+      if (!env.SOCIAL_DB) return out({ error: "SOCIAL_DB D1 database binding is not configured." }, 503);
+      if (path === "/api/social/oauth/start" && req.method === "POST") {
+        let body; try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+        const provider = body?.provider;
+        const cfg = socialProviderConfig(provider, env);
+        if (!cfg || !cfg.clientId || !cfg.clientSecret) return out({ error: "This provider is not configured on the Worker." }, 503);
+        await env.SOCIAL_DB.prepare("DELETE FROM social_oauth_states WHERE expires_at<?").bind(Date.now()).run();
+        const state = crypto.randomUUID() + crypto.randomUUID();
+        await env.SOCIAL_DB.prepare("INSERT INTO social_oauth_states(state,user_id,provider,expires_at) VALUES(?,?,?,?)").bind(state, claims.sub, provider, Date.now() + 600000).run();
+        const url = new URL(cfg.authorize);
+        url.search = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: socialRedirect(req), response_type: "code", scope: cfg.scopes.join(" "), state, ...(provider === "youtube" ? { access_type: "offline", prompt: "consent", include_granted_scopes: "true" } : { auth_type: "rerequest" }) }).toString();
+        return out({ url: url.toString() });
+      }
+      if (path === "/api/social/connections" && req.method === "GET") {
+        const rows = await env.SOCIAL_DB.prepare("SELECT provider,account_id,display_name,connected_at FROM social_connections WHERE user_id=?").bind(claims.sub).all();
+        const connections = (rows.results || []).map(r => ({ provider: r.provider, accountId: r.account_id, displayName: r.display_name, connectedAt: r.connected_at, connected: true }));
+        return out({ connections });
+      }
+      if (path === "/api/social/disconnect" && req.method === "POST") {
+        let body; try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+        if (!["meta", "youtube"].includes(body?.provider)) return out({ error: "Unknown provider" }, 400);
+        await env.SOCIAL_DB.prepare("DELETE FROM social_connections WHERE user_id=? AND provider=?").bind(claims.sub, body.provider).run();
+        return out({ ok: true });
+      }
+      if (path === "/api/social/analytics" && req.method === "POST") {
+        let body; try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+        const platform = body?.platform;
+        if (!["facebook", "instagram", "youtube"].includes(platform)) return out({ error: "Unknown analytics platform" }, 400);
+        const provider = platform === "youtube" ? "youtube" : "meta";
+        const connected = await socialConnection(env, claims.sub, provider);
+        if (!connected) return out({ error: `Connect ${provider} first.` }, 409);
+        const end = new Date(); end.setDate(end.getDate() - 1);
+        const start = new Date(end); start.setDate(start.getDate() - 27);
+        const iso = d => d.toISOString().slice(0, 10);
+        try {
+          if (platform === "youtube") {
+            const params = new URLSearchParams({ ids: "channel==MINE", startDate: iso(start), endDate: iso(end), metrics: "views,estimatedMinutesWatched,subscribersGained" });
+            const r = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${params}`, { headers: { Authorization: `Bearer ${connected.token.access_token}` } });
+            const result = await r.json(); if (!r.ok) return out({ error: result.error?.message || "YouTube Analytics permission is unavailable." }, 502);
+            return out({ platform, period: `${iso(start)} to ${iso(end)}`, metrics: result });
+          }
+          if (!/^\d{5,30}$/.test(String(body.pageId || ""))) return out({ error: "Enter a valid Facebook Page ID." }, 400);
+          const graph = `https://graph.facebook.com/${env.META_GRAPH_VERSION || "v22.0"}`;
+          const pagesRes = await fetch(`${graph}/me/accounts?fields=id,access_token,instagram_business_account`, { headers: { Authorization: `Bearer ${connected.token.access_token}` } });
+          const pages = await pagesRes.json(); const page = (pages.data || []).find(p => p.id === body.pageId);
+          if (!page?.access_token) return out({ error: "The connected Meta account cannot access that Page." }, 403);
+          const target = platform === "instagram" ? page.instagram_business_account?.id : page.id;
+          if (!target) return out({ error: "No linked Instagram professional account was found for that Page." }, 409);
+          const metrics = platform === "instagram" ? "reach,accounts_engaged" : "page_impressions,page_post_engagements";
+          const period = platform === "instagram" ? "day" : "day";
+          const params = new URLSearchParams({ metric: metrics, period, since: String(Math.floor(start.getTime()/1000)), until: String(Math.floor(end.getTime()/1000)), access_token: page.access_token });
+          const r = await fetch(`${graph}/${target}/insights?${params}`); const result = await r.json();
+          if (!r.ok) return out({ error: result.error?.message || "Meta insights are not available for this account or permission set." }, 502);
+          return out({ platform, period: `${iso(start)} to ${iso(end)}`, metrics: result });
+        } catch { return out({ error: "The analytics provider could not be reached." }, 502); }
+      }
+      if (path === "/api/social/publish" && req.method === "POST") {
+        let body; try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+        if (typeof body?.message !== "string" || !body.message.trim() || body.message.length > 5000) return out({ error: "A message or caption of 1–5000 characters is required." }, 400);
+        const provider = body.platform === "whatsapp" ? "meta" : "meta";
+        const connected = await socialConnection(env, claims.sub, provider);
+        if (!connected) return out({ error: "Connect the Meta account first." }, 409);
+        const access = connected.token.access_token, graph = `https://graph.facebook.com/${env.META_GRAPH_VERSION || "v22.0"}`;
+        try {
+          if (body.platform === "facebook") {
+            if (!/^\d{5,30}$/.test(String(body.pageId || ""))) return out({ error: "Enter a valid Facebook Page ID." }, 400);
+            const pagesRes = await fetch(`${graph}/me/accounts?fields=id,name,access_token`, { headers: { Authorization: `Bearer ${access}` } });
+            const pages = await pagesRes.json(); const page = (pages.data || []).find(p => p.id === body.pageId);
+            if (!page?.access_token) return out({ error: "The connected Meta account has no authorised access to that Page." }, 403);
+            const r = await fetch(`${graph}/${page.id}/feed`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: body.message, access_token: page.access_token }) });
+            const result = await r.json(); if (!r.ok) return out({ error: result.error?.message || "Facebook rejected the post." }, 502);
+            return out({ ok: true, message: "Facebook Page post published.", id: result.id });
+          }
+          if (body.platform === "instagram") {
+            let image; try { image = new URL(body.imageUrl); } catch { return out({ error: "A valid public image URL is required." }, 400); }
+            if (image.protocol !== "https:") return out({ error: "Instagram media URL must use HTTPS." }, 400);
+            if (!/^\d{5,30}$/.test(String(body.pageId || ""))) return out({ error: "Enter the Facebook Page ID linked to the Instagram professional account." }, 400);
+            const pagesRes = await fetch(`${graph}/me/accounts?fields=id,access_token,instagram_business_account`, { headers: { Authorization: `Bearer ${access}` } });
+            const pages = await pagesRes.json(); const page = (pages.data || []).find(p => p.id === body.pageId && p.instagram_business_account?.id);
+            if (!page) return out({ error: "No linked Instagram professional account was found on the connected Meta account." }, 409);
+            const ig = page.instagram_business_account.id;
+            const create = await fetch(`${graph}/${ig}/media`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ image_url: image.toString(), caption: body.message, access_token: page.access_token }) });
+            const container = await create.json(); if (!create.ok || !container.id) return out({ error: container.error?.message || "Instagram could not create the media container." }, 502);
+            const publish = await fetch(`${graph}/${ig}/media_publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ creation_id: container.id, access_token: page.access_token }) });
+            const result = await publish.json(); if (!publish.ok) return out({ error: result.error?.message || "Instagram rejected the publish request." }, 502);
+            return out({ ok: true, message: "Instagram photo post published.", id: result.id });
+          }
+          if (body.platform === "whatsapp") {
+            if (!/^\d{5,30}$/.test(String(body.phoneNumberId || "")) || !/^\d{8,15}$/.test(String(body.recipient || ""))) return out({ error: "Enter a valid WhatsApp Business Phone Number ID and recipient in international digits-only format." }, 400);
+            const r = await fetch(`${graph}/${body.phoneNumberId}/messages`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${access}` }, body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: body.recipient, type: "text", text: { preview_url: false, body: body.message } }) });
+            const result = await r.json(); if (!r.ok) return out({ error: result.error?.message || "WhatsApp Business rejected the message." }, 502);
+            return out({ ok: true, message: "WhatsApp Business accepted the message request.", id: result.messages?.[0]?.id });
+          }
+          return out({ error: "Direct YouTube video upload is not enabled in this phase. Connect your channel and use the official YouTube Studio upload flow." }, 501);
+        } catch { return out({ error: "The social platform could not be reached. Check the account permissions and try again." }, 502); }
+      }
+      return out({ error: "Social endpoint not found" }, 404);
+    }
+
+    if (!["/api/chat", "/api/knowledge/search"].includes(path) || req.method !== "POST") return out({ error: "Not found" }, 404);
     if (!(await withinLimit(claims.sub, env))) return out({ error: "Rate limit exceeded" }, 429);
     if (path === "/api/knowledge/search" && req.method === "POST") {
       let searchBody;
