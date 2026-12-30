@@ -47,7 +47,7 @@ function systemPrompt(body) {
   const role = body.coordinationMode ? "You are the LIFE OS Central Brain and the single coordinator of all specialist input. You do not permit agents to call, message, or access one another directly." : (Object.prototype.hasOwnProperty.call(AGENTS, body.agent) ? `You are acting as this LIFE OS agent: ${AGENTS[body.agent]}` : "You are the LIFE OS Central Brain, balancing all areas of the user's life.");
   return [
     role,
-    "COLLABORATION GOVERNANCE: When DATA.centralCoordination is present, treat it as bounded, read-only specialist advice prepared by the Central Brain. The Central Brain alone selects specialists, combines proposals, resolves conflicts and communicates with the user. Never invent agent-to-agent messages, tool calls, shared memory or completed actions. Respect each proposal dataGroupsUsed field; never infer facts from a domain whose sharing is disabled. Every action requires the user approval already enforced by the app. When DATA.centralOrchestration is present, use it as a prioritised review of existing commitments, not as permission to execute changes. Do not invent calendar availability, move deadlines, or claim a plan was saved. Explain deferred items and conflicts clearly.",
+    "COLLABORATION GOVERNANCE: When DATA.centralCoordination is present, treat it as bounded, read-only specialist advice prepared by the Central Brain. When DATA.managerCoordination is present, treat the four manager reports as read-only inputs: each manager has its own assigned existing specialist group, performs a first comparison against permitted local records, and submits a report for the Central Brain's independent second comparison. Use only the findings actually included; omitted or unshared records are unknown to you. Do not claim external research was run when externalResearch says it requires an online connector. The Central Brain alone selects specialists, combines proposals, resolves conflicts and communicates with the user. Never invent agent-to-agent messages, tool calls, shared memory or completed actions. Respect each proposal dataGroupsUsed field; never infer facts from a domain whose sharing is disabled. Every action requires the user approval already enforced by the app. When DATA.centralOrchestration is present, use it as a prioritised review of existing commitments, not as permission to execute changes. Do not invent calendar availability, move deadlines, or claim a plan was saved. Explain deferred items and conflicts clearly.",
     "Work the way the user likes: follow STYLE for tone, length, language, waking hours, focus time and instructions, and respect what is in REMEMBERED.",
     "MEMORY EPISTEMIC RULE: Distinguish (1) known information explicitly stated or confirmed by the user, (2) inferred patterns derived from logged behaviour, and (3) unknown information. Never present an inference as a fact. Do not fill unknown fields by guessing; ask the user when the missing detail matters. Respect each memory's purpose and sharing scope. Never reuse sensitive information for a different purpose without asking the user first. If memory is absent, say you do not know rather than implying you remember.",
     "Base claims about the user only on DATA. Patterns are associations, not proof. If there is too little data, say so instead of guessing. Use DATA.personalIntelligence.feedbackGuidance to adjust recommendation density, but never infer why a user disliked a response.",
@@ -63,7 +63,7 @@ function systemPrompt(body) {
     `REMEMBERED: ${JSON.stringify(body.memory || [])}`,
     `MEMORY POLICY: ${JSON.stringify(body.memoryPolicy || {})}`,
     `DATA: ${JSON.stringify(body.context || {})}`,
-    "EXTERNAL EVIDENCE: Use only the supplied EVIDENCE for source-backed claims. Cite claims inline as [S1], [S2] matching evidence order. Explain when a result is metadata only, a public-domain Bible passage, or a source homepage rather than direct evidence. Never claim a source was reviewed if it is absent. If evidence is empty, clearly say external retrieval did not return a matching source and provide cautious general guidance without fabricated citations.",
+    "EXTERNAL EVIDENCE AND TWO-LEVEL REVIEW: Use only the supplied EVIDENCE for source-backed claims and cite inline as [S1], [S2] in its exact order. The responsible specialist/manager performs the first source and date review; the Central Brain must independently evaluate the centralVerification results from its own server-side re-fetch. Never treat source availability, page-title similarity, multiple search results, or a source homepage as proof that a claim is true. Only describe information as verified when managerVerification.status and centralVerification.status are both verified, the sources are direct evidence, and the source/date checks support the precise claim. Otherwise use partially verified, conflicting, or unverified wording and identify the missing check. Distinguish publication date, source updated/Last-Modified date, and retrieval/recheck timestamps; do not infer one from another. Explain metadata-only records, old publication dates, source homepages and limitations. Never fabricate a source, publication date, last-updated date, retrieval time, eligibility condition, deadline or confirmation. If evidence is empty, say external retrieval did not return matching evidence.",
     `EVIDENCE: ${JSON.stringify(body.evidence || {})}`,
   ].join("\n");
 }
@@ -142,9 +142,9 @@ async function retrieveEvidence(agent, query) {
   const q = query.trim().slice(0, 300);
   const now = new Date().toISOString();
   const items = [];
-  const add = (id, title, url, publisher, excerpt) => {
+  const add = (id, title, url, publisher, excerpt, metadata = {}) => {
     const text = cleanText(excerpt);
-    if (text) items.push({ id, title: String(title).slice(0, 220), url, publisher, retrievedAt: now, excerpt: text });
+    if (text) items.push({ id, title: String(title).slice(0, 220), url, publisher, retrievedAt: now, excerpt: text, directEvidence: metadata.directEvidence === true, ...(metadata.publishedAt ? { publishedAt: String(metadata.publishedAt).slice(0, 80) } : {}), ...(metadata.updatedAt ? { updatedAt: String(metadata.updatedAt).slice(0, 80) } : {}) });
   };
   if (["health", "diet", "study"].includes(agent)) {
     const term = encodeURIComponent(q);
@@ -156,7 +156,7 @@ async function retrieveEvidence(agent, query) {
       const summary = await (await safeFetch(summaryUrl)).json();
       for (const id of ids.slice(0, 4)) {
         const row = summary.result?.[id];
-        if (row) add(`pubmed-${id}`, row.title || "PubMed record", `https://pubmed.ncbi.nlm.nih.gov/${id}/`, "PubMed / NCBI", `${row.title || ""}. Journal: ${row.fulljournalname || row.source || ""}. Published: ${row.pubdate || ""}. PMID: ${id}. Abstract text is not included in this metadata record.`);
+        if (row) add(`pubmed-${id}`, row.title || "PubMed record", `https://pubmed.ncbi.nlm.nih.gov/${id}/`, "PubMed / NCBI", `${row.title || ""}. Journal: ${row.fulljournalname || row.source || ""}. Published: ${row.pubdate || ""}. PMID: ${id}. Abstract text is not included in this metadata record.`, { publishedAt: row.pubdate, directEvidence: false });
       }
     }
   }
@@ -165,7 +165,7 @@ async function retrieveEvidence(agent, query) {
     const data = await (await safeFetch(url)).json();
     for (const work of (data.results || []).slice(0, 4)) {
       const landing = work.doi || work.id;
-      add(`openalex-${work.id}`, work.title || "Research work", landing, "OpenAlex", `${work.title || ""}. Publication year: ${work.publication_year || "unknown"}. OpenAlex scholarly metadata. Check the publisher record for full text and peer-review status.`);
+      add(`openalex-${work.id}`, work.title || "Research work", landing, "OpenAlex", `${work.title || ""}. Publication year: ${work.publication_year || "unknown"}. OpenAlex scholarly metadata. Check the publisher record for full text and peer-review status.`, { publishedAt: work.publication_year ? `${work.publication_year}-01-01` : undefined, directEvidence: false });
     }
   }
   if (agent === "spiritual") {
@@ -174,7 +174,7 @@ async function retrieveEvidence(agent, query) {
     if (match) {
       const passage = encodeURIComponent(match[0].replace(/^Psalms\b/i, "Psalm"));
       const data = await (await safeFetch(`https://bible-api.com/${passage}?translation=kjv`)).json();
-      if (data.text) add("kjv-passage", data.reference || match[0], `https://bible-api.com/${passage}?translation=kjv`, "King James Version (public domain)", `${data.reference}: ${data.text}`);
+      if (data.text) add("kjv-passage", data.reference || match[0], `https://bible-api.com/${passage}?translation=kjv`, "King James Version (public domain)", `${data.reference}: ${data.text}`, { directEvidence: true });
     }
   }
   if (agent === "finance") {
@@ -185,11 +185,94 @@ async function retrieveEvidence(agent, query) {
     for (const [id, title, url, fallback] of targets) {
       try {
         const html = await (await safeFetch(url)).text();
-        add(id, title, url, title, cleanText(html).slice(0, 1400) || fallback);
+        add(id, title, url, title, cleanText(html).slice(0, 1400) || fallback, { directEvidence: false });
       } catch { add(id, title, url, title, fallback); }
     }
   }
   return { agent, query: q, sources: items.slice(0, 8), notice: items.length ? undefined : "No matching source records were returned. Do not invent evidence; offer official source links instead." };
+}
+
+// The Central Brain re-fetches source URLs independently. Only explicitly approved
+// public knowledge hosts are accepted, preventing arbitrary URL fetch/SSRF requests.
+const VERIFIED_SOURCE_HOSTS = new Set([
+  "pubmed.ncbi.nlm.nih.gov", "www.ncbi.nlm.nih.gov", "api.openalex.org", "openalex.org",
+  "doi.org", "bible-api.com", "www.rbi.org.in", "rbi.org.in", "investor.sebi.gov.in",
+  "www.sebi.gov.in", "sebi.gov.in", "arxiv.org", "export.arxiv.org",
+]);
+const sourceTokens = value => cleanText(value).toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(x => x.length >= 4 && !["published", "journal", "source", "record", "unknown", "check", "fulltext", "metadata"].includes(x));
+function extractPageDates(markup, lastModifiedHeader) {
+  const normalise = value => {
+    const parsed = Date.parse(String(value || "").trim());
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : undefined;
+  };
+  const meta = new Map();
+  for (const tag of String(markup || "").match(/<meta\b[^>]*>/gi) || []) {
+    const attr = name => {
+      const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));
+      return match ? (match[1] || match[2] || match[3] || "") : "";
+    };
+    const key = (attr("property") || attr("name") || attr("itemprop")).toLowerCase();
+    const value = attr("content") || attr("datetime");
+    if (key && value) meta.set(key, value);
+  }
+  let publishedAt = normalise(meta.get("article:published_time") || meta.get("datepublished") || meta.get("datepublished_iso8601") || meta.get("citation_publication_date") || meta.get("dc.date.issued"));
+  let updatedAt = normalise(meta.get("article:modified_time") || meta.get("datemodified") || meta.get("last-modified") || lastModifiedHeader);
+  if (!publishedAt) {
+    const jsonDate = String(markup || "").match(/"datePublished"\s*:\s*"([^"]+)"/i);
+    if (jsonDate) publishedAt = normalise(jsonDate[1]);
+  }
+  if (!updatedAt) {
+    const jsonDate = String(markup || "").match(/"dateModified"\s*:\s*"([^"]+)"/i);
+    if (jsonDate) updatedAt = normalise(jsonDate[1]);
+  }
+  if (!publishedAt) {
+    const timeTag = String(markup || "").match(/<time\b[^>]*(?:itemprop=["']datePublished["'][^>]*)?datetime=["']([^"']+)["'][^>]*>/i);
+    if (timeTag) publishedAt = normalise(timeTag[1]);
+  }
+  return { publishedAt, updatedAt };
+}
+async function independentlyVerifySources(sources) {
+  const input = Array.isArray(sources) ? sources.slice(0, 8) : [];
+  return Promise.all(input.map(async source => {
+    const recheckedAt = new Date().toISOString();
+    let url;
+    try { url = new URL(String(source?.url || "")); } catch { return { url: String(source?.url || ""), accessible: false, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: "Invalid source URL." }; }
+    if (url.protocol !== "https:" || url.username || url.password || !VERIFIED_SOURCE_HOSTS.has(url.hostname.toLowerCase())) {
+      return { url: url.toString(), accessible: false, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: "Source host is not in the Life-OS public-source allowlist." };
+    }
+    try {
+      if (url.port && url.port !== "443") return { url: url.toString(), accessible: false, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: "Non-standard source ports are not accepted by the verification service." };
+      let currentUrl = url;
+      let response = null;
+      let redirects = 0;
+      while (redirects <= 3) {
+        response = await fetch(currentUrl.toString(), { headers: { "User-Agent": "Life-OS-Central-Verification/1.0" }, redirect: "manual", signal: AbortSignal.timeout(10000) });
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        const location = response.headers.get("location");
+        if (!location || redirects === 3) return { url: url.toString(), accessible: false, finalUrl: currentUrl.toString(), httpStatus: response.status, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: "The source redirect chain was missing or exceeded the allowed limit." };
+        const nextUrl = new URL(location, currentUrl);
+        if (nextUrl.protocol !== "https:" || nextUrl.username || nextUrl.password || (nextUrl.port && nextUrl.port !== "443") || !VERIFIED_SOURCE_HOSTS.has(nextUrl.hostname.toLowerCase())) return { url: url.toString(), accessible: false, finalUrl: nextUrl.toString(), httpStatus: response.status, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: "The source attempted to redirect outside the approved HTTPS host allowlist." };
+        currentUrl = nextUrl;
+        redirects += 1;
+      }
+      if (!response) throw new Error("No source response was received.");
+      const finalUrl = currentUrl;
+      if (!response.ok) return { url: url.toString(), accessible: false, finalUrl: finalUrl.toString(), httpStatus: response.status, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, lastModified: response.headers.get("last-modified") || undefined, recheckedAt, note: `Source returned HTTP ${response.status}.` };
+      const contentType = response.headers.get("content-type") || "";
+      if (!/(text\/html|text\/plain|application\/json|application\/xml)/i.test(contentType)) return { url: url.toString(), accessible: true, finalUrl: finalUrl.toString(), httpStatus: response.status, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, lastModified: response.headers.get("last-modified") || undefined, recheckedAt, note: "Source is reachable but the response format could not be checked as readable text." };
+      const rawBody = await response.text();
+      const pageDates = extractPageDates(rawBody, response.headers.get("last-modified"));
+      const text = cleanText(rawBody).toLowerCase();
+      const title = cleanText(source?.title || "").toLowerCase();
+      const titleWords = sourceTokens(title);
+      const excerptWords = sourceTokens(source?.excerpt || "").slice(0, 45);
+      const titleFound = title.length >= 8 && (text.includes(title.slice(0, 60)) || (titleWords.length > 0 && titleWords.filter(word => text.includes(word)).length / titleWords.length >= 0.65));
+      const excerptMatch = excerptWords.length ? excerptWords.filter(word => text.includes(word)).length / excerptWords.length : 0;
+      return { url: url.toString(), accessible: true, finalUrl: finalUrl.toString(), httpStatus: response.status, titleFound, excerptMatch: Number(excerptMatch.toFixed(2)), publishedAt: pageDates.publishedAt, updatedAt: pageDates.updatedAt, lastModified: response.headers.get("last-modified") || undefined, recheckedAt, note: titleFound && excerptMatch >= 0.35 ? "Original source is reachable and contains matching title/content signals. Page dates were extracted where published by the source. This is a source-consistency check, not proof that every claim is true." : "The source is reachable, but its page did not clearly corroborate the submitted title and excerpt." };
+    } catch (error) {
+      return { url: url.toString(), accessible: false, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: error instanceof Error ? error.message : "Source re-fetch failed." };
+    }
+  }));
 }
 
 
@@ -396,7 +479,7 @@ export default {
       return out({ error: "Social endpoint not found" }, 404);
     }
 
-    if (!["/api/chat", "/api/knowledge/search"].includes(path) || req.method !== "POST") return out({ error: "Not found" }, 404);
+    if (!["/api/chat", "/api/knowledge/search", "/api/knowledge/verify"].includes(path) || req.method !== "POST") return out({ error: "Not found" }, 404);
     if (!(await withinLimit(claims.sub, env))) return out({ error: "Rate limit exceeded" }, 429);
     if (path === "/api/knowledge/search" && req.method === "POST") {
       let searchBody;
@@ -404,6 +487,12 @@ export default {
       if (!PHASE2_AGENTS.has(searchBody?.agent) || typeof searchBody?.query !== "string" || !searchBody.query.trim() || searchBody.query.length > 1200) return out({ error: "Invalid agent or query" }, 400);
       try { return out(await retrieveEvidence(searchBody.agent, searchBody.query)); }
       catch { return out({ error: "External knowledge source temporarily unavailable" }, 502); }
+    }
+    if (path === "/api/knowledge/verify" && req.method === "POST") {
+      let verifyBody;
+      try { verifyBody = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+      if (!Array.isArray(verifyBody?.sources) || verifyBody.sources.length < 1 || verifyBody.sources.length > 8) return out({ error: "Between 1 and 8 source records are required." }, 400);
+      return out({ reviewedAt: new Date().toISOString(), items: await independentlyVerifySources(verifyBody.sources) });
     }
     if (!env.AI_PROVIDER_URL || !env.AI_PROVIDER_KEY || !env.AI_MODEL) return out({ error: "AI provider is not configured" }, 503);
 
@@ -441,7 +530,7 @@ export default {
     } catch {
       return out({ error: "AI provider unreachable" }, 502);
     }
-    const citations = Array.isArray(body.evidence?.sources) ? body.evidence.sources.slice(0, 8).map((source, index) => `[S${index + 1}] ${String(source.title || "Source").slice(0, 180)} — ${String(source.publisher || "Publisher").slice(0, 100)} — ${String(source.url || "").slice(0, 500)} (retrieved ${String(source.retrievedAt || "")})`).join("\n") : "";
+    const citations = Array.isArray(body.evidence?.sources) ? body.evidence.sources.slice(0, 8).map((source, index) => `[S${index + 1}] ${String(source.title || "Source").slice(0, 180)} — ${String(source.publisher || "Publisher").slice(0, 100)} — ${String(source.url || "").slice(0, 500)} (published ${String(source.publishedAt || "not supplied")}; updated ${String(source.updatedAt || "not supplied")}; retrieved ${String(source.retrievedAt || "not supplied")}; ${source.directEvidence === true ? "direct evidence" : "metadata/landing-page evidence only"})`).join("\n") : "";
     return out({ reply: `${reply || "No response returned."}${citations ? `\n\nSources\n${citations}` : ""}` });
   },
 };
