@@ -36,6 +36,8 @@ jobs:
       - run: npm run build
       - run: npx cap add android
       - run: npx cap sync android
+      - name: Apply and verify Life-OS Android native runtime
+        run: bash native/scripts/apply-android-native.sh
       - name: Block Android cloud backup
         run: |
           M=android/app/src/main/AndroidManifest.xml
