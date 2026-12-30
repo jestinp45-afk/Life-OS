@@ -21,11 +21,13 @@ import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { total, uid } from "./util";
 import More from "./More";
 import type { Data, AgentId, Task, Action, Profile } from "./types";
-import { getWeather } from "./integrations";
+import { getWeather, getWeatherForCity } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
-import { startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance } from "./nativeRuntime";
+import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance, type PermissionName } from "./nativeRuntime";
+import PermissionCenter from "./PermissionCenter";
+import { runAssistantManagers, buildOpeningBrief, buildManagerReviewSummary, managerDashboard, type ManagerCycle } from "./managers";
 import LifeModules from "./LifeModules";
 import AutonomousManagement from "./AutonomousManagement";
 import SocialMedia from "./SocialMedia";
@@ -85,9 +87,20 @@ export default function App() {
   const [integrationBusy, setIntegrationBusy] = useState(false);
   const [integrationStatus, setIntegrationStatus] = useState("");
   const [weatherSummary, setWeatherSummary] = useState("");
+  const [weatherCity, setWeatherCity] = useState(d.settings.manualWeatherCity || "");
+  const [managerCycle, setManagerCycle] = useState<ManagerCycle>(() => runAssistantManagers(d));
+  const [openingBrief, setOpeningBrief] = useState("");
+  const [permissionRequest, setPermissionRequest] = useState<{ permission: PermissionName; source: "startup" | "settings" | "voice" | "weather" } | null>(null);
+  const [permissionRequestBusy, setPermissionRequestBusy] = useState(false);
   const [listening, setListening] = useState(false);
   const [supportedVoices, setSupportedVoices] = useState<Array<{ name: string; lang: string }>>([]);
   const voiceStopRef = useRef<(() => void) | null>(null);
+  const openingBriefStartedRef = useRef(false);
+  const welcomeSpeechPromiseRef = useRef<Promise<void> | null>(null);
+  const autoVoiceAttemptedRef = useRef(false);
+  const startupPermissionFlowRef = useRef(false);
+  const startupMicrophoneGrantedRef = useRef(false);
+  const startupPermissionQueueRef = useRef<Array<{ permission: PermissionName; source: "startup" }>>([]);
   const voiceActiveRef = useRef(false);
   const voiceLanguageRef = useRef("en-IN");
   const voiceRateRef = useRef(1);
@@ -129,6 +142,11 @@ export default function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => save(d), [d]);
+  useEffect(() => {
+    const cycle = runAssistantManagers(d);
+    setManagerCycle(cycle);
+    if (openingBriefStartedRef.current) setOpeningBrief(buildOpeningBrief(d, cycle));
+  }, [d]);
   useEffect(() => () => { voiceActiveRef.current = false; voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {}); TextToSpeech.stop().catch(() => {}); }, []);
   useEffect(() => {
     let active = true;
@@ -224,6 +242,9 @@ export default function App() {
     const msg = (preset ?? q).trim();
     if (!msg || busyRef.current) return;
     const messageShare = onlineActive ? ["online-chat", ...sharedGroups(d, options.agent)] : [];
+    // The Central Brain receives a fresh read-only manager cycle before handling the conversation.
+    const currentManagerCycle = runAssistantManagers(d);
+    setManagerCycle(currentManagerCycle);
     setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared: messageShare }].slice(-200) }));
     if (!preset) setQ("");
     setPage("intelligence");
@@ -235,7 +256,7 @@ export default function App() {
     let assistantShare: Array<string> = [];
     try {
       if (onlineActive && authSession) {
-        const result = await askOnline(d, authSession.access_token, msg, options);
+        const result = await askOnline(d, authSession.access_token, msg, { ...options, managerCycle: currentManagerCycle });
         reply = result.text;
         suggestions = result.actions;
         assistantShare = messageShare;
@@ -259,7 +280,12 @@ export default function App() {
           const signals = brief.signals.length ? brief.signals.map(x => `• ${x.title}: ${x.detail}`).join("\n") : "• No urgent conflicts were found in the records available.";
           const steps = brief.tomorrow.suggestions.length ? brief.tomorrow.suggestions.map(x => `• ${x}`).join("\n") : "• No dated tasks or study deadlines are recorded for tomorrow.";
           reply = `Proactive planning review\n\n${brief.summary}\n\nSignals\n${signals}\n\nTomorrow\n${brief.tomorrow.openTasks} open tasks · ${brief.tomorrow.studyDeadlines} study deadlines\n${steps}\n\nI have not changed your records. This is a local rules-based planning aid; check the dates and adjust anything that no longer applies.`;
-        } else reply = brainReply(msg, d);
+        } else {
+          reply = brainReply(msg, d);
+          if (/\b(today|tomorrow|upcoming|pending|updates?|briefing|what should i know|anything important|my responsibilities|my commitments)\b/i.test(msg)) {
+            reply += `\n\n${buildManagerReviewSummary(currentManagerCycle)}`;
+          }
+        }
       }
     } catch (e) {
       reply = `Online request unavailable (${e instanceof Error ? e.message : e}).\n\nLocal assistant response:\n${brainReply(msg, d)}`;
@@ -354,9 +380,36 @@ export default function App() {
       setAuthError(error instanceof Error ? error.message : "Sign-out failed.");
     } finally { setAuthBusy(false); }
   };
+  const applyWeather = (weather: Awaited<ReturnType<typeof getWeather>>) => {
+    const summary = `${weather.temperature}°C · feels like ${weather.apparentTemperature}°C · wind ${weather.windSpeed} km/h`;
+    setWeatherSummary(summary);
+    settings({ sky: summary, weatherUpdatedAt: weather.updatedAt, manualWeatherCity: weather.location === "Current location" ? d.settings.manualWeatherCity : weather.location });
+    setIntegrationStatus(`Weather updated for ${weather.location}. Retrieved ${new Date(weather.updatedAt).toLocaleString()}.`);
+  };
+  const runCurrentWeather = async () => {
+    setIntegrationBusy(true); setIntegrationStatus("Location permission is available. Retrieving current weather…");
+    try { applyWeather(await getWeather()); }
+    catch (error) { setIntegrationStatus(error instanceof Error ? error.message : String(error)); }
+    finally { setIntegrationBusy(false); }
+  };
   const checkWeather = async () => {
-    setIntegrationBusy(true); setIntegrationStatus("Requesting location permission and checking weather…");
-    try { const weather = await getWeather(); const summary = `${weather.temperature}°C · feels like ${weather.apparentTemperature}°C · wind ${weather.windSpeed} km/h`; setWeatherSummary(summary); settings({ sky: summary, weatherUpdatedAt: new Date().toISOString() }); setIntegrationStatus("Weather updated. Your coordinates are not saved."); }
+    setIntegrationBusy(true); setIntegrationStatus("Checking Android location permission…");
+    try {
+      const current = await getPermissionStatus("location");
+      if (current.status === "granted") { await runCurrentWeather(); return; }
+      if (current.status === "permanently-denied" || current.canAskAgain === false) {
+        throw new Error("Location access is blocked in Android Settings. Open Settings → Permissions & External Access, or use city weather below without location access.");
+      }
+      setPermissionRequest({ permission: "location", source: "weather" });
+      setIntegrationStatus("Life-OS needs your location only to identify the local forecast. You can cancel and enter a city instead.");
+    } catch (error) { setIntegrationStatus(error instanceof Error ? error.message : String(error)); }
+    finally { setIntegrationBusy(false); }
+  };
+  const checkCityWeather = async () => {
+    const city = weatherCity.trim();
+    if (!city) { setIntegrationStatus("Enter a city name. This does not require location permission."); return; }
+    setIntegrationBusy(true); setIntegrationStatus(`Checking weather for ${city}…`);
+    try { applyWeather(await getWeatherForCity(city)); settings({ manualWeatherCity: city }); }
     catch (error) { setIntegrationStatus(error instanceof Error ? error.message : String(error)); }
     finally { setIntegrationBusy(false); }
   };
@@ -376,43 +429,177 @@ export default function App() {
     if (destination) { setPage(destination[1]); setToast(`Opening ${destination[2]}.`); return; }
     void send(text);
   };
+  const activateVoice = async (allowPermissionPrompt: boolean) => {
+    if (voiceActiveRef.current) return;
+    try {
+      let permission = await getPermissionStatus("microphone");
+      if (permission.status !== "granted" && allowPermissionPrompt) permission = await requestPermission("microphone");
+      if (permission.status !== "granted") {
+        if (d.settings.voiceAutoStart) settings({ voiceAutoStart: false });
+        setToast(permission.status === "permanently-denied" ? "Microphone permission is blocked. Open Settings → Permissions & External Access to enable it." : permission.explanation || "Allow microphone access to use voice conversation.");
+        return;
+      }
+      // Do not let the recognizer hear and submit the assistant's spoken welcome.
+      if (welcomeSpeechPromiseRef.current) await welcomeSpeechPromiseRef.current.catch(() => {});
+      // The Android microphone foreground service is started only while the app is visible.
+      await startNativeVoiceSession();
+      voiceLanguageRef.current = resolveSpeechLanguage(d.settings.profile.language, navigator.language);
+      setVoiceActive(true);
+      setToast("Voice conversation is active. Speak naturally; you can interrupt the assistant at any time.");
+      voiceStopRef.current = startVoiceSession({
+        onText: (text, language) => voiceSendRef.current(text, language),
+        onSpeechStart: () => { if (voiceActiveRef.current) TextToSpeech.stop().catch(() => {}); },
+        onLanguage: language => { voiceLanguageRef.current = language; },
+        onError: message => {
+          setToast(message);
+          if (/permission|unavailable|not installed|not available/i.test(message)) {
+            setVoiceActive(false); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {});
+          }
+        },
+        onEnd: () => {
+          if (voiceActiveRef.current) setVoiceActive(false);
+          voiceStopRef.current = null;
+          stopNativeVoiceSession().catch(() => {});
+        },
+      }, d.settings.profile.language, 1050);
+    } catch (error) {
+      setVoiceActive(false);
+      setToast(error instanceof Error ? error.message : "Voice conversation could not start. Check microphone and speech-service permissions.");
+      await stopNativeVoiceSession().catch(() => {});
+    }
+  };
   const toggleVoice = async () => {
     if (voiceActiveRef.current) {
       voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null;
       await stopNativeVoiceSession().catch(() => {});
       setVoiceActive(false);
       TextToSpeech.stop().catch(() => {});
-      setToast("Voice conversation ended.");
+      setToast("Voice conversation paused.");
       return;
     }
-    try {
-      // Android foreground service is started only from this explicit user action.
-      await startNativeVoiceSession();
-    } catch (error) {
-      setToast(error instanceof Error ? error.message : "Android microphone permission is required for voice mode.");
+    const permission = await getPermissionStatus("microphone").catch(() => null);
+    if (permission?.status === "granted") { await activateVoice(false); return; }
+    if (permission?.status === "permanently-denied" || permission?.canAskAgain === false) {
+      setToast("Microphone access is blocked. Open Settings → Permissions & External Access to enable it.");
       return;
     }
-    voiceLanguageRef.current = resolveSpeechLanguage(d.settings.profile.language, navigator.language);
-    setVoiceActive(true);
-    setPage("intelligence"); setIntelligenceView("brain");
-    setToast("Voice conversation active. Android will show a persistent notification while this session is running.");
-    voiceStopRef.current = startVoiceSession({
-      onText: (text, language) => voiceSendRef.current(text, language),
-      onSpeechStart: () => { if (voiceActiveRef.current) TextToSpeech.stop().catch(() => {}); },
-      onLanguage: language => { voiceLanguageRef.current = language; },
-      onError: message => {
-        setToast(message);
-        if (/permission|unavailable/i.test(message)) {
-          setVoiceActive(false); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {});
-        }
-      },
-      onEnd: () => {
-        if (voiceActiveRef.current) setVoiceActive(false);
-        voiceStopRef.current = null;
-        stopNativeVoiceSession().catch(() => {});
-      },
-    }, d.settings.profile.language, 1050);
+    setPermissionRequest({ permission: "microphone", source: "voice" });
   };
+  const setAutomaticVoice = async (enabled: boolean) => {
+    if (!enabled) {
+      settings({ voiceAutoStart: false });
+      autoVoiceAttemptedRef.current = false;
+      if (voiceActiveRef.current) await toggleVoice();
+      return;
+    }
+    const current = await getPermissionStatus("microphone").catch(() => null);
+    if (current?.status === "granted") {
+      settings({ voiceAutoStart: true });
+      await activateVoice(false);
+      setToast("Automatic voice is enabled when Life-OS is open and visible.");
+      return;
+    }
+    if (current?.status === "permanently-denied" || current?.canAskAgain === false) {
+      setToast("Microphone access is blocked. Open Settings → Permissions & External Access to allow it.");
+      return;
+    }
+    setPermissionRequest({ permission: "microphone", source: "settings" });
+  };
+
+  const continuePermissionRequest = async () => {
+    const pending = permissionRequest;
+    if (!pending || permissionRequestBusy) return;
+    setPermissionRequestBusy(true);
+    setPermissionRequest(null);
+    try {
+      const result = await requestPermission(pending.permission);
+      if (result.status !== "granted") {
+        if (pending.permission === "microphone") settings({ voiceAutoStart: false });
+        if (pending.permission === "notifications") settings({ notifications: false });
+        setToast(result.explanation || `${pending.permission} access was not granted. You can retry from Permissions & External Access.`);
+      } else if (pending.permission === "microphone") {
+        settings({ voiceAutoStart: true });
+        await activateVoice(false);
+      } else if (pending.permission === "notifications") {
+        settings({ notifications: true });
+        setToast("Notifications are enabled. Life-OS can now schedule your selected reminders.");
+      } else if (pending.permission === "location" && pending.source === "weather") {
+        await runCurrentWeather();
+      }
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Permission request failed.");
+    } finally {
+      setPermissionRequestBusy(false);
+      if (pending.source === "startup") {
+        const next = startupPermissionQueueRef.current.shift();
+        if (next) setPermissionRequest(next);
+        else if (startupMicrophoneGrantedRef.current) void activateVoice(false);
+      }
+    }
+  };
+  const cancelPermissionRequest = () => {
+    const pending = permissionRequest;
+    setPermissionRequest(null);
+    if (pending?.permission === "microphone") settings({ voiceAutoStart: false });
+    if (pending?.permission === "notifications") settings({ notifications: false });
+    if (pending?.permission === "location") setIntegrationStatus("Location permission was not requested. Enter a city below to check weather without location access.");
+    if (pending?.source === "startup") {
+      const next = startupPermissionQueueRef.current.shift();
+      if (next) setPermissionRequest(next);
+      else if (startupMicrophoneGrantedRef.current) void activateVoice(false);
+    }
+  };
+
+  // One welcome per app launch after the local vault and account state are ready.
+  useEffect(() => {
+    if (!draftRead || !authReady || openingBriefStartedRef.current) return;
+    openingBriefStartedRef.current = true;
+    const cycle = runAssistantManagers(d);
+    setManagerCycle(cycle);
+    const brief = buildOpeningBrief(d, cycle);
+    setOpeningBrief(brief);
+    setData(current => ({ ...current, chats: [...current.chats, { id: uid(), role: "assistant", content: brief, createdAt: new Date().toISOString(), agent: "Life-OS" }].slice(-200) }));
+    if (d.settings.voiceAutoWelcome !== false) {
+      const speak = TextToSpeech.speak({ text: brief, lang: resolveSpeechLanguage(d.settings.profile.language, navigator.language), rate: d.settings.voiceRate ?? 1 }).then(() => undefined).catch(() => undefined);
+      const safetyTimeout = new Promise<void>(resolve => window.setTimeout(resolve, 45000));
+      welcomeSpeechPromiseRef.current = Promise.race([speak, safetyTimeout]);
+    } else {
+      welcomeSpeechPromiseRef.current = Promise.resolve();
+    }
+  }, [draftRead, authReady]);
+
+  // Build a contextual, one-at-a-time permission queue after the welcome is visible.
+  // A short in-app explanation precedes Android's runtime prompt; a prior denial is not nagged on every launch.
+  useEffect(() => {
+    if (!draftRead || !authReady || startupPermissionFlowRef.current) return;
+    startupPermissionFlowRef.current = true;
+    void (async () => {
+      const queue: Array<{ permission: PermissionName; source: "startup" }> = [];
+      let microphoneGranted = false;
+      if (d.settings.voiceAutoStart) {
+        const microphone = await getPermissionStatus("microphone").catch(() => null);
+        if (microphone?.status === "granted") microphoneGranted = true;
+        else if (microphone?.status === "not-requested") queue.push({ permission: "microphone", source: "startup" });
+        else {
+          settings({ voiceAutoStart: false });
+          if (microphone) setToast("Automatic voice is paused because microphone access is denied or blocked. You can retry in Settings → Permissions & External Access.");
+        }
+      }
+      if (d.settings.notifications) {
+        const notifications = await getPermissionStatus("notifications").catch(() => null);
+        if (notifications?.status === "not-requested") queue.unshift({ permission: "notifications", source: "startup" });
+        else if (notifications && notifications.status !== "granted") setToast("Notifications are not enabled. You can manage access in Settings → Permissions & External Access.");
+      }
+      // Ask notification permission before activating the microphone so the recognizer
+      // cannot capture speech while a second Android permission dialog is displayed.
+      startupMicrophoneGrantedRef.current = microphoneGranted;
+      if ((microphoneGranted || queue.some(item => item.permission === "microphone")) && welcomeSpeechPromiseRef.current) await welcomeSpeechPromiseRef.current.catch(() => {});
+      startupPermissionQueueRef.current = queue.slice(1);
+      if (queue.length) setPermissionRequest(queue[0]);
+      else if (microphoneGranted) await activateVoice(false);
+    })();
+  }, [draftRead, authReady]);
+
   const addMemory = () => {
     if (!memo.trim()) return;
     patch({ memory: [createMemory(memo, memoCategory, memoScope, { sensitive: memoSensitive, purpose: memoPurpose }), ...d.memory] }); setMemo(""); setMemoPurpose(""); setMemoSensitive(false);
@@ -531,11 +718,10 @@ export default function App() {
         </header>
         <section>
           {page === "home" && <>
-            {head(`Welcome${d.settings.name ? `, ${d.settings.name}` : " back"}`, "Your day, priorities and progress in one place.")}
-            <div className="hero gradient-hero"><div><small>YOUR PERSONAL COMMAND CENTRE</small><h2>Make today count.</h2><p>One clear view of what matters, with your data kept under your control.</p><div className="actions"><button className="primary" onClick={() => { setPage("life"); setLifeGroup("plan"); setLifeView("planner"); }}>Open my planner</button><button className="glass-button" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}>Talk to Central Brain</button></div></div><div className="hero-orbit"><span>✦</span><i></i><b>∞</b></div></div>
-            <div className="stats home-stats">{stat("Open tasks", pending.length, "Across your planner")}{stat("Due today", pending.filter(t => t.due === today()).length, "Needs attention")}{stat("Goals", d.goals.length, "Being tracked")}{stat("Active agents", AGENTS.length, "Specialists ready")}</div>
-            <div className="home-shortcuts"><button className="shortcut-card tone-violet" onClick={() => { setPage("life"); setLifeGroup("plan"); setLifeView("planner"); }}><CalendarDays/><span><b>Plan your day</b><small>Tasks, routines and study</small></span></button><button className="shortcut-card tone-blue" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}><BrainCircuit/><span><b>Ask Central Brain</b><small>Think across your priorities</small></span></button><button className="shortcut-card tone-teal" onClick={() => { setPage("life"); setLifeGroup("wellbeing"); setLifeView("health"); }}><HeartPulse/><span><b>Health & wellness</b><small>Track your daily wellbeing</small></span></button><button className="shortcut-card tone-orange" onClick={() => setPage("insights")}><ChartNoAxesCombined/><span><b>View insights</b><small>Progress from your records</small></span></button></div>
-            <Coach d={d} setData={setData} />
+            {head(`Life-OS${d.settings.name ? ` · ${d.settings.name}` : ""}`, "Your personal assistant is here. Talk naturally; Life-OS remembers context and follows up.")}
+            <div className="hero gradient-hero conversation-hero"><div><small>YOUR PERSONAL AI COMPANION</small><h2>{d.settings.name ? `Welcome back, ${d.settings.name}.` : "Welcome back."}</h2><p>{openingBrief || "I'm reviewing the information you've chosen to save. You can speak naturally or type a message; you don't need to open an agent or start a separate session."}</p><div className="actions"><button className="primary" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}>Talk to Life-OS</button><button className="glass-button" onClick={() => { setPage("settings"); }}>Voice & permissions</button></div></div><div className="hero-orbit"><span>✦</span><i></i><b>∞</b></div></div>
+            <div className="manager-overview"><div className="between"><h2>Intelligence network</h2><span className="state-pill">Local review · online research when connected</span></div><div className="manager-grid">{managerDashboard(managerCycle).map(item => <div className="manager-card" key={item.id}><b>{item.title}</b><small>{item.findings} local finding(s) · Local consistency check: {item.firstStatus} · Central Brain recheck: {item.centralStatus}</small><small>{item.note}</small></div>)}</div></div>
+            <div className="home-shortcuts"><button className="shortcut-card tone-blue" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}><BrainCircuit/><span><b>Continue conversation</b><small>One assistant, all your life context</small></span></button><button className="shortcut-card tone-violet" onClick={() => { setPage("intelligence"); setIntelligenceView("agents"); }}><Bot/><span><b>Intelligence network</b><small>See existing specialist capabilities</small></span></button><button className="shortcut-card tone-teal" onClick={() => { setPage("life"); setLifeGroup("wellbeing"); setLifeView("health"); }}><HeartPulse/><span><b>Personal records</b><small>Health and reminders you control</small></span></button><button className="shortcut-card tone-orange" onClick={() => setPage("insights")}><ChartNoAxesCombined/><span><b>Progress overview</b><small>Your learning and financial records</small></span></button></div>
           </>}
           {page === "intelligence" && <div className="section-tabs"><button className={intelligenceView === "brain" ? "chosen" : ""} onClick={() => setIntelligenceView("brain")}>Central Brain</button><button className={intelligenceView === "agents" ? "chosen" : ""} onClick={() => setIntelligenceView("agents")}>17 Specialist Agents</button></div>}
           {page === "life" && <>
@@ -589,7 +775,7 @@ export default function App() {
                 {busy && <p>Thinking…</p>}
               </div>
               <div className="actions voice-session-controls">
-                <button type="button" className={listening ? "primary" : "secondary"} aria-pressed={listening} onClick={toggleVoice}>{listening ? <MicOff size={16} /> : <Mic size={16} />} {listening ? "End voice conversation" : "Start voice conversation"}</button>
+                {listening ? <button type="button" className="secondary" aria-pressed="true" onClick={toggleVoice}><MicOff size={16} /> Pause voice conversation</button> : <span className="muted">Voice starts automatically when enabled in Settings. Text conversation is always available.</span>}
                 <label className="voice-speed">Speaking speed <select value={d.settings.voiceRate ?? 1} onChange={e => settings({ voiceRate: Number(e.target.value) })}><option value={0.8}>Slow</option><option value={1}>Normal</option><option value={1.15}>Fast</option><option value={1.3}>Faster</option></select></label>
                 <label className="voice-speed">Voice <select value={d.settings.voiceIndex ?? -1} onChange={e => settings({ voiceIndex: Number(e.target.value) })}><option value={-1}>System default</option>{supportedVoices.map((v, i) => <option key={`${v.name}-${v.lang}-${i}`} value={i}>{v.name} ({v.lang})</option>)}</select></label>
               </div>
@@ -617,6 +803,7 @@ export default function App() {
             <h2>Daily routines & habits</h2>
             {addButton("Add habit", "habit")}
             <div className="card">{d.habits.map(h => <div className="row" key={h.id}>{habitBox(h)}<div className="grow"><b>{h.name}</b><small>{h.area}{h.time ? " · " + h.time : ""}</small></div>{actions("habit", h)}</div>)}</div>
+            <details className="card"><summary>Optional guided activities and learning coach</summary><Coach d={d} setData={setData} /></details>
           </>}
 
           {page === "life" && lifeView === "health" && <>
@@ -698,12 +885,14 @@ export default function App() {
             <h2>Connected services</h2>
             <div className="card settings">
               <p className="muted">Google Calendar, Gmail and Google Tasks authentication/connectors are intentionally not included. Life-OS does not request Google sign-in or store Google tokens.</p>
-              <div className="between"><b><CloudSun size={15}/> Weather & location</b><button className="secondary" disabled={integrationBusy} onClick={checkWeather}>Check local weather</button></div>
-              <p className="muted">Uses device location only after permission and Open-Meteo weather data. Coordinates are used for the request and are not saved.</p>
+              <div className="between"><b><CloudSun size={15}/> Weather & location</b><button className="secondary" disabled={integrationBusy} onClick={() => void checkWeather()}>Use current location</button></div>
+              <p className="muted">Current-location weather asks Android for location only when you choose it. City weather below needs internet but does not need location permission.</p>
+              <form className="actions" onSubmit={event => { event.preventDefault(); void checkCityWeather(); }}><input value={weatherCity} onChange={event => setWeatherCity(event.target.value)} placeholder="Enter a city (e.g. Kollam)"/><button className="secondary" disabled={integrationBusy || !weatherCity.trim()}>Check city weather</button></form>
               {(weatherSummary || d.settings.sky) && <small>{weatherSummary || d.settings.sky} · {d.settings.weatherUpdatedAt ? new Date(d.settings.weatherUpdatedAt).toLocaleString() : "Previously checked"}</small>}
               {integrationStatus && <p className="muted" role="status">{integrationStatus}</p>}
               <p className="muted">Email and password account access is supported when the Supabase project is configured. External account connectors are separate and are not connected.</p>
             </div>
+            <PermissionCenter />
             <h2>Personal memory</h2>
             <div className="card settings">
               <p className="muted">Memories are encrypted with your local vault. Each memory records whether you stated it or confirmed an assistant suggestion. Inferred patterns are kept distinct from facts. Private and sensitive memories never enter online AI context. Shareable memories are used only when Personal goals sharing is enabled; the assistant must ask when information is uncertain or a new purpose is involved.</p>
@@ -738,7 +927,13 @@ export default function App() {
               <Setting title="Online AI mode" detail={!authSession ? "Sign in first. Local features remain available without an account." : !onlineWorkerReady ? "AI gateway URL is not configured in this build." : "Use the authenticated AI gateway. Only categories you explicitly enable below can be included."} value={onlineActive} change={v => { if (v && !authSession) { setToast("Sign in before enabling online mode."); return; } if (v && !onlineWorkerReady) { setToast("Configure VITE_AI_WORKER_URL before enabling online AI."); return; } settings({ online: v }); }} />
               {!onlineWorkerReady && <p className="muted">To enable online AI, configure VITE_AI_WORKER_URL for the deployed Cloudflare Worker. Authentication alone does not activate AI services.</p>}
               {GROUPS.map(([g, title, detail]) => <Setting key={g} title={`Share with AI: ${title}`} detail={detail} value={d.settings.share[g]} change={v => settings({ share: { ...d.settings.share, [g]: v } })} />)}
-              <Setting title="Notifications" detail="Task, medication and proactive check-in reminders in the Android app." value={d.settings.notifications} change={v => settings({ notifications: v })} />
+              <Setting title="Notifications" detail="Task, medication and proactive check-in reminders. Life-OS explains the purpose before requesting Android notification access." value={d.settings.notifications} change={async v => {
+                if (!v) { settings({ notifications: false }); return; }
+                const current = await getPermissionStatus("notifications").catch(() => null);
+                if (current?.status === "granted") { settings({ notifications: true }); setToast("Notifications enabled. Reminder schedules will now be reconciled."); }
+                else if (current?.status === "permanently-denied" || current?.canAskAgain === false) setToast("Notifications are blocked in Android Settings. Open Permissions & External Access to restore them.");
+                else setPermissionRequest({ permission: "notifications", source: "settings" });
+              }} />
               <Setting title="Proactive assistant" detail="Schedule morning, evening and weekly check-ins. Disable this to stop proactive notifications without affecting task reminders." value={d.settings.proactiveEnabled !== false} change={v => settings({ proactiveEnabled: v })} />
               <div className="fields proactive-schedule-fields">
                 <label>Morning check-in<input type="time" value={d.settings.morningTime || "07:30"} onChange={e => settings({ morningTime: e.target.value })} /></label>
@@ -784,16 +979,29 @@ export default function App() {
                 {profileField("skin", "Skin type and concerns")}
               </div>
             </div>
-            <h2>Voice controls</h2>
+            <h2>Voice conversation</h2>
             <div className="card settings">
-              <p className="muted">Voice input uses the device/browser speech-recognition engine when available. It fills the message box only; you must review and press Send. Assistant responses can already be spoken using the Listen buttons. Speech recognition availability depends on Android WebView/browser support and microphone permission.</p>
-              <div className="actions"><button className="secondary" onClick={toggleVoice}>{listening ? <MicOff size={14}/> : <Mic size={14}/>} {listening ? "End voice conversation" : "Start voice conversation"}</button></div>
+              <p className="muted">On Android, Life-OS uses the native speech-recognition service when available. Automatic voice starts only after you enable it and grant microphone permission. The microphone is active only during a visible, explicitly enabled session; Android restrictions still apply when the app is backgrounded or closed.</p>
+              <Setting title="Start voice conversation automatically when Life-OS opens" detail="After you approve microphone access, Life-OS starts listening automatically when the app opens and remains visible. It does not secretly listen when closed." value={d.settings.voiceAutoStart === true} change={v => { void setAutomaticVoice(v); }} />
+              <Setting title="Speak the welcome briefing" detail="Read your opening update aloud when the app starts. This uses text-to-speech, not microphone access." value={d.settings.voiceAutoWelcome !== false} change={v => settings({ voiceAutoWelcome: v })} />
+              <div className="actions">{listening && <button className="secondary" onClick={toggleVoice}><MicOff size={14}/> Pause voice conversation</button>}<button className="secondary" onClick={() => setPage("intelligence")}>Open conversation</button></div>
             </div>
             <p className="muted">Data and backups are encrypted with your passphrase. The app locks after a minute in the background.</p>
           </>}
         </section>
       </main>
       {formModal}
+      {permissionRequest && <div className="shade permission-rationale-shade" role="presentation">
+        <div className="modal permission-rationale" role="dialog" aria-modal="true" aria-labelledby="permission-rationale-title">
+          <div className="between"><h2 id="permission-rationale-title">{permissionRequest.permission === "microphone" ? "Enable voice conversation" : permissionRequest.permission === "location" ? "Use your location for weather" : "Enable Life-OS notifications"}</h2><button className="icon-btn" disabled={permissionRequestBusy} onClick={cancelPermissionRequest} aria-label="Close"><X size={18}/></button></div>
+          <p>{permissionRequest.permission === "microphone"
+            ? "Life-OS needs microphone access to listen to your spoken commands and hold a natural voice conversation. Audio is used for the voice session you enable. You can pause voice at any time."
+            : permissionRequest.permission === "location"
+              ? "Life-OS needs approximate or precise location only to identify the local weather forecast. Your coordinates are used for the weather request and are not saved to your personal records. You can cancel and enter a city instead."
+              : "Life-OS needs notification access to deliver the reminders and briefings you enabled, including events, assignments and medication schedules. Android may also have a separate notification-channel setting."}</p>
+          <div className="actions"><button className="secondary" disabled={permissionRequestBusy} onClick={cancelPermissionRequest}>Not now</button><button className="primary" disabled={permissionRequestBusy} onClick={() => void continuePermissionRequest()}>{permissionRequestBusy ? "Requesting…" : "Continue to Android permission"}</button></div>
+        </div>
+      </div>}
       {toast && <div className="toast">{toast}<button onClick={() => setToast("")}>×</button></div>}
     </div>
   );

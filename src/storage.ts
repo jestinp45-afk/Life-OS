@@ -15,6 +15,9 @@ export function normalize(raw: any): Data {
   const old = raw?.settings || {};
   d.settings.profile = { ...initial.settings.profile, ...old.profile };
   d.settings.share = { ...initial.settings.share, ...old.share };
+  d.settings.voiceAutoStart = old.voiceAutoStart !== false;
+  d.settings.voiceAutoWelcome = old.voiceAutoWelcome !== false;
+  d.settings.manualWeatherCity = typeof old.manualWeatherCity === "string" ? old.manualWeatherCity.slice(0, 100) : "";
   if (old.shareSensitive && !old.share) d.settings.share = { ...d.settings.share, tasks: true, study: true, health: true, money: true };
   delete d.settings.shareSensitive;
   // Preserve the user's encrypted online-mode preference. App-level auth

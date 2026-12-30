@@ -368,3 +368,37 @@ select option { color: var(--text); background: var(--panel); }
 .social-drafts article p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .social-workspace .danger { border: 1px solid rgba(230,90,90,.35); color: #e68a8a; background: transparent; border-radius: 9px; padding: 7px 10px; }
 @media(max-width:600px) { .social-workspace .card { padding: 14px; } .social-provider p { min-height: 0; } }
+
+/* Phase 1: conversation-first Home and manager/permission status surfaces. */
+.conversation-hero { align-items: center; }
+.conversation-hero p { max-width: 72ch; white-space: pre-line; }
+.manager-overview { margin: 1.2rem 0; }
+.manager-overview > .between { align-items: center; gap: .75rem; margin-bottom: .75rem; }
+.manager-overview h2 { margin: 0; }
+.manager-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+.manager-card { display: flex; flex-direction: column; gap: .4rem; min-width: 0; padding: .9rem; border: 1px solid var(--border, rgba(128,128,128,.22)); border-radius: 14px; background: var(--card, rgba(128,128,128,.06)); }
+.manager-card small { color: var(--muted, #8f9a98); line-height: 1.45; }
+.permission-center { margin: 1rem 0; }
+.permission-center h3 { display: flex; align-items: center; gap: .45rem; margin: 0 0 .35rem; }
+.permission-list { display: grid; gap: .2rem; margin: .8rem 0; }
+.permission-row { display: flex; align-items: flex-start; gap: .75rem; padding: .85rem 0; border-top: 1px solid var(--border, rgba(128,128,128,.2)); }
+.permission-icon { display: grid; place-items: center; width: 2.3rem; height: 2.3rem; flex: 0 0 2.3rem; border-radius: 10px; background: var(--surface, rgba(128,128,128,.1)); }
+.permission-row .grow { min-width: 0; }
+.permission-row small { display: block; color: var(--muted, #8f9a98); line-height: 1.45; margin-top: .2rem; }
+.permission-row .permission-explanation { opacity: .9; }
+.permission-actions { margin-left: auto; flex: 0 0 auto; }
+.permission-device-note { display: flex; align-items: center; gap: .5rem; color: var(--muted, #8f9a98); font-size: .82rem; margin: .4rem 0 .8rem; }
+.external-access-row { align-items: center; }
+.voice-session-controls { align-items: center; }
+@media (max-width: 700px) {
+  .manager-grid { grid-template-columns: 1fr; }
+  .permission-row { flex-wrap: wrap; }
+  .permission-actions { margin-left: calc(2.3rem + .75rem); }
+}
+
+/* Contextual Android permission rationale: show the purpose before the OS dialog. */
+.permission-rationale-shade { z-index: 1200; }
+.permission-rationale { width: min(100% - 28px, 480px); max-width: 480px; }
+.permission-rationale h2 { font-size: 1.2rem; margin: 0; }
+.permission-rationale p { color: var(--muted, #9aa6a2); font-size: .92rem; line-height: 1.65; margin: .9rem 0 1.25rem; }
+.permission-rationale .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; }
