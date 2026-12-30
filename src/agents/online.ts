@@ -4,11 +4,12 @@ import { buildPatterns } from "../patterns";
 import type { Action, AgentId, Data, Group, Priority } from "../types";
 import { getAgentProfile, getAgentSources } from "./registry";
 import { routeMessage } from "./router";
-import { retrieveAgentKnowledge } from "./knowledge";
+import { retrieveAgentKnowledge, reviewEvidenceAtManager, reviewEvidenceAtCentral } from "./knowledge";
 import { buildPersonalIntelligence } from "./intelligence";
 import { coordinateAgents } from "./collaboration";
 import { buildCentralOrchestration } from "./orchestration";
 import { buildConversationContinuity, buildMemoryContext } from "./memory";
+import type { ManagerCycle } from "../managers";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -92,7 +93,7 @@ export function parseReply(raw: string): { text: string; actions: Action[] } {
   return { text: text.trim() || "No response returned.", actions };
 }
 
-export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean } = {}) {
+export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle } = {}) {
   const base = (import.meta.env.VITE_AI_WORKER_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) throw Error("No AI server address was set when this app was built.");
   if (!token) throw Error("Sign in first.");
@@ -102,12 +103,36 @@ export async function askOnline(data: Data, token: string, message: string, opti
   // A cross-domain request belongs to the Central Brain, not whichever specialist keyword matched first.
   const activeAgent = coordinationMode ? undefined : (routed.agent || undefined);
   const profile = getAgentProfile(activeAgent);
+  const permitted = sharedGroups(data, activeAgent);
+  const managerCoordination = options.managerCycle ? {
+    generatedAt: options.managerCycle.generatedAt,
+    reports: options.managerCycle.reports.map(report => {
+      const findings = report.findings.filter(item => (AGENT_GROUPS[item.agentId] || []).every(group => permitted.includes(group)));
+      const central = options.managerCycle!.centralReviews.find(review => review.manager === report.manager);
+      const completeSharedScope = findings.length === report.findings.length;
+      return {
+        manager: report.manager,
+        generatedAt: report.generatedAt,
+        firstVerification: completeSharedScope && findings.length ? report.firstVerification : { status: "unverified", method: "Review limited to user-authorised data groups.", checkedAt: report.generatedAt, reasons: ["The full manager report was not shared; private findings were excluded from this request."] },
+        centralVerification: completeSharedScope && findings.length ? central : { status: "unverified", method: "Review limited to user-authorised data groups.", reviewedAt: report.generatedAt, reasons: ["The full manager report was not shared; private findings were excluded from this request."], findingsChecked: findings.length },
+        findings: findings.slice(0, 12).map(item => ({ agent: item.agentId, title: item.title, detail: item.detail, priority: item.priority, sourceKind: item.sourceKind, sourceLabel: item.sourceLabel, checkedAt: item.checkedAt })),
+        externalResearch: report.externalResearch,
+      };
+    }),
+  } : undefined;
   // Retrieve source evidence for supported specialist agents.
   // The gateway enforces the source allowlist and returns citations with excerpts.
   let knowledge: Awaited<ReturnType<typeof retrieveAgentKnowledge>> | null = null;
   if (activeAgent && ["health", "diet", "study", "spiritual", "finance"].includes(activeAgent)) {
-    try { knowledge = await retrieveAgentKnowledge(base, token, activeAgent, message); }
-    catch (error) { knowledge = { agent: activeAgent, query: message, sources: [], notice: error instanceof Error ? error.message : "Knowledge retrieval unavailable" }; }
+    try {
+      knowledge = await retrieveAgentKnowledge(base, token, activeAgent, message);
+      // First review belongs to the routed manager. The Central Brain then performs a
+      // separate server-side fetch of the original URLs; it does not trust that review.
+      knowledge.managerVerification = reviewEvidenceAtManager(knowledge);
+      knowledge.centralVerification = await reviewEvidenceAtCentral(base, token, knowledge);
+    } catch (error) {
+      knowledge = { agent: activeAgent, query: message, sources: [], notice: error instanceof Error ? error.message : "Knowledge retrieval unavailable", managerVerification: { status: "unverified", checkedAt: new Date().toISOString(), reasons: ["The manager could not retrieve original source evidence."] }, centralVerification: { status: "unverified", checkedAt: new Date().toISOString(), reasons: ["The Central Brain had no source URLs to independently recheck."], items: [] } };
+    }
   }
   const res = await fetch(`${base}/api/chat`, {
     method: "POST",
@@ -139,10 +164,14 @@ export async function askOnline(data: Data, token: string, message: string, opti
         neverPresentInferenceAsFact: true,
         askWhenUncertain: true,
       },
-      context: { ...buildContext(data, sharedGroups(data, activeAgent)), personalIntelligence: buildPersonalIntelligence(data, sharedGroups(data, activeAgent)), centralCoordination: coordinateAgents(data, message, sharedGroups(data, activeAgent)), centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, sharedGroups(data, activeAgent)) : undefined, surroundings: sharedGroups(data, activeAgent).includes("personal") ? data.settings.sky : undefined },
+      context: { ...buildContext(data, permitted), personalIntelligence: buildPersonalIntelligence(data, permitted), centralCoordination: coordinateAgents(data, message, permitted), centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, permitted) : undefined, managerCoordination, surroundings: permitted.includes("personal") ? data.settings.sky : undefined },
     }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw Error(body.error || `Server error ${res.status}`);
-  return parseReply(body.reply);
+  const verification = knowledge?.centralVerification;
+  const reviewText = verification
+    ? `\n\nManager verification: ${knowledge?.managerVerification?.status || "unverified"}. Central Brain independent source review: ${verification.status}. Rechecked ${verification.items.length} original source(s). ${verification.reasons.slice(0, 2).join(" ")}`
+    : "";
+  return parseReply(`${body.reply || ""}${reviewText}`);
 }
