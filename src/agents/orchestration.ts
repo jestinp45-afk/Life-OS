@@ -1,4 +1,4 @@
-import type { Data, Group } from "../types";
+import type { AgentId, Data, Group } from "../types";
 import { today } from "../dates";
 import { buildProactiveBrief } from "./proactive";
 import { coordinateAgents, type CollaborationPlan } from "./collaboration";
@@ -20,9 +20,18 @@ const validDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-
 
 /** Central Brain orchestration. This is a read-only decision-support pass;
  * it ranks existing commitments and specialist advice but never edits or schedules data. */
-export function buildCentralOrchestration(data: Data, request = "balanced daily plan", groups: Group[] = (Object.keys(data.settings.share) as Group[]).filter(g => data.settings.share[g]), startDate = today(), limit = 8): CentralOrchestration {
-  const collaboration = coordinateAgents(data, request, groups);
-  const proactive = buildProactiveBrief(data, startDate, 7);
+export function buildCentralOrchestration(data: Data, request = "balanced daily plan", groups: Group[] = (Object.keys(data.settings.share) as Group[]).filter(g => data.settings.share[g]), startDate = today(), limit = 8, selectedAgentIds?: AgentId[]): CentralOrchestration {
+  const collaboration = coordinateAgents(data, request, groups, selectedAgentIds);
+  // The proactive signal builder is shared by several screens; pass it a scoped data view so
+  // disabled or unrelated groups cannot leak into this request's Central Brain plan.
+  const proactive = buildProactiveBrief({
+    ...data,
+    tasks: groups.includes("tasks") ? data.tasks : [],
+    study: groups.includes("study") ? data.study : [],
+    checkins: groups.includes("health") ? data.checkins : [],
+    expenses: groups.includes("money") ? data.expenses : [],
+    budgets: groups.includes("money") ? data.budgets : [],
+  }, startDate, 7);
   const items: OrchestrationItem[] = [];
   if (groups.includes("tasks")) for (const task of data.tasks.filter(t => !t.done && validDate(t.due))) {
     if (task.due > proactive.days[proactive.days.length - 1]?.date) continue;

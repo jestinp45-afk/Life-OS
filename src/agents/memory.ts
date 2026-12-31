@@ -1,6 +1,6 @@
 import { normaliseMemory, searchMemories } from "../memory";
 import type { Data, Group } from "../types";
-import { buildPatterns } from "../patterns";
+import { buildPatternsForGroups } from "../patterns";
 
 /** Build a small, relevant and permission-filtered memory packet for Central Brain. */
 export function buildMemoryContext(data: Data, message: string, groups: Group[]) {
@@ -20,7 +20,7 @@ export function buildMemoryContext(data: Data, message: string, groups: Group[])
     profile.routine ? { field: "routine", value: profile.routine } : null,
     profile.instructions ? { field: "working preference", value: profile.instructions } : null,
   ].filter(Boolean);
-  const inferredPatterns = buildPatterns(data).filter(pattern => groups.includes(pattern.group)).slice(0, 8).map(pattern => ({ title: pattern.title, detail: pattern.detail, status: "inferred" }));
+  const inferredPatterns = buildPatternsForGroups(data, groups).slice(0, 8).map(pattern => ({ title: pattern.title, detail: pattern.detail, status: "inferred" }));
   return {
     known: [
       ...knownProfile.map(item => ({ ...item, origin: "user_stated", certainty: "confirmed" })),

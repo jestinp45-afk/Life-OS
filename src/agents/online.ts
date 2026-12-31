@@ -1,15 +1,17 @@
 import { addDays, isToday, thisMonth, today } from "../dates";
 import { record } from "../extract";
-import { buildPatterns } from "../patterns";
+import { buildPatternsForGroups } from "../patterns";
 import type { Action, AgentId, Data, Group, Priority } from "../types";
 import { getAgentProfile, getAgentSources } from "./registry";
 import { routeMessage } from "./router";
-import { retrieveAgentKnowledge, reviewEvidenceAtManager, reviewEvidenceAtCentral } from "./knowledge";
+import { retrieveAgentKnowledge, reviewEvidenceAtManager } from "./knowledge";
 import { buildPersonalIntelligence } from "./intelligence";
 import { coordinateAgents } from "./collaboration";
 import { buildCentralOrchestration } from "./orchestration";
 import { buildConversationContinuity, buildMemoryContext } from "./memory";
 import type { ManagerCycle } from "../managers";
+import type { CentralBrainPlan } from "../brain/types";
+import { planCentralRequest, centralBrainModelPacket, assessEvidenceQuality } from "../brain";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -37,7 +39,7 @@ export function buildContext(d: Data, groups: Group[]) {
   const has = (g: Group) => groups.includes(g);
   const goal = (g: any) => ({ title: cut(g.title), area: g.area, target: g.target, progress: g.progress });
   const month = (rows: any[]) => rows.filter(x => x.date?.startsWith(thisMonth()));
-  const ctx: any = { patterns: buildPatterns(d).filter(p => has(p.group)).slice(0, 30) };
+  const ctx: any = { patterns: buildPatternsForGroups(d, groups).slice(0, 30) };
   if (has("tasks")) {
     ctx.openTasks = d.tasks.filter(t => !t.done).sort((a, b) => a.due.localeCompare(b.due)).slice(0, 25).map(t => ({ title: cut(t.title), area: t.area, due: t.due, time: t.time, priority: t.priority, repeat: t.repeat }));
     ctx.habits = d.habits.slice(0, 20).map(h => ({ name: cut(h.name), time: h.time, doneToday: h.doneOn === today() }));
@@ -93,71 +95,105 @@ export function parseReply(raw: string): { text: string; actions: Action[] } {
   return { text: text.trim() || "No response returned.", actions };
 }
 
-export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle; autonomyAlerts?: Array<Record<string, unknown>> } = {}) {
+export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle; autonomyAlerts?: Array<Record<string, unknown>>; brainPlan?: CentralBrainPlan } = {}) {
   const base = (import.meta.env.VITE_AI_WORKER_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) throw Error("No AI server address was set when this app was built.");
   if (!token) throw Error("Sign in first.");
   const now = new Date();
+  const plan = options.brainPlan || planCentralRequest(data, message, sharedGroups(data, options.agent), options.agent, now);
   const routed = routeMessage(message, options.agent);
-  const coordinationMode = /coordinate|collaborat|across (my|all)|whole life|balanced plan|weekly plan|daily plan|workload/i.test(message);
-  // A cross-domain request belongs to the Central Brain, not whichever specialist keyword matched first.
-  const activeAgent = coordinationMode ? undefined : (routed.agent || undefined);
+  const coordinationMode = plan.intent.crossDomain || plan.selectedAgents.length > 1 || plan.intent.kind === "planning" || plan.intent.kind === "mixed";
+  // The Central Brain owns multi-manager requests. A single-domain request is narrowed to its primary specialist.
+  const activeAgent = coordinationMode ? undefined : (plan.primaryAgent || routed.agent || undefined);
   const profile = getAgentProfile(activeAgent);
-  const permitted = sharedGroups(data, activeAgent);
+  const permitted = plan.permittedGroups;
   const managerCoordination = options.managerCycle ? {
     generatedAt: options.managerCycle.generatedAt,
-    reports: options.managerCycle.reports.map(report => {
-      const findings = report.findings.filter(item => (AGENT_GROUPS[item.agentId] || []).every(group => permitted.includes(group)));
+    reports: options.managerCycle.reports.filter(report => plan.selectedManagers.includes(report.manager)).map(report => {
+      const findings = report.findings.filter(item => {
+        // A manager may own several specialists; this request may only receive the
+        // specific specialists selected by the Central Brain, not every peer in that team.
+        if (!plan.selectedAgents.includes(item.agentId)) return false;
+        const groups = AGENT_GROUPS[item.agentId] || [];
+        return groups.length > 0 && groups.every(group => permitted.includes(group));
+      });
       const central = options.managerCycle!.centralReviews.find(review => review.manager === report.manager);
       const completeSharedScope = findings.length === report.findings.length;
       return {
         manager: report.manager,
         generatedAt: report.generatedAt,
-        firstVerification: completeSharedScope && findings.length ? report.firstVerification : { status: "unverified", method: "Review limited to user-authorised data groups.", checkedAt: report.generatedAt, reasons: ["The full manager report was not shared; private findings were excluded from this request."] },
-        centralVerification: completeSharedScope && findings.length ? central : { status: "unverified", method: "Review limited to user-authorised data groups.", reviewedAt: report.generatedAt, reasons: ["The full manager report was not shared; private findings were excluded from this request."], findingsChecked: findings.length },
-        findings: findings.slice(0, 12).map(item => ({ agent: item.agentId, title: item.title, detail: item.detail, priority: item.priority, sourceKind: item.sourceKind, sourceLabel: item.sourceLabel, checkedAt: item.checkedAt })),
+        firstVerification: completeSharedScope && findings.length ? report.firstVerification : { status: "unverified", method: "Review limited to user-authorised data groups.", checkedAt: report.generatedAt, reasons: ["The complete manager report was not shared; non-permitted findings were excluded from this request."] },
+        centralVerification: completeSharedScope && findings.length ? central : { status: "unverified", method: "Review limited to user-authorised data groups.", reviewedAt: report.generatedAt, reasons: ["The complete manager report was not shared; non-permitted findings were excluded from this request."], findingsChecked: findings.length },
+        findings: findings.slice(0, 10).map(item => ({ agent: item.agentId, title: item.title, detail: item.detail, priority: item.priority, sourceKind: item.sourceKind, sourceLabel: item.sourceLabel, checkedAt: item.checkedAt })),
         externalResearch: report.externalResearch,
       };
     }),
   } : undefined;
-  // Retrieve source evidence for supported specialist agents.
-  // The gateway enforces the source allowlist and returns citations with excerpts.
-  let knowledge: Awaited<ReturnType<typeof retrieveAgentKnowledge>> | null = null;
-  if (activeAgent && ["health", "diet", "study", "spiritual", "finance"].includes(activeAgent)) {
+
+  // Retrieve evidence for up to three relevant specialist domains. Each domain is independently
+  // reviewed by its manager and then rechecked by the Central Brain at the gateway.
+  const evidenceAgents = [...new Set((activeAgent ? [activeAgent] : plan.selectedAgents).filter(agent => ["health", "diet", "study", "spiritual", "finance"].includes(agent)))].slice(0, 3);
+  const evidenceResults = await Promise.all(evidenceAgents.map(async agent => {
     try {
-      knowledge = await retrieveAgentKnowledge(base, token, activeAgent, message);
-      // First review belongs to the routed manager. The Central Brain then performs a
-      // separate server-side fetch of the original URLs; it does not trust that review.
-      knowledge.managerVerification = reviewEvidenceAtManager(knowledge);
-      knowledge.centralVerification = await reviewEvidenceAtCentral(base, token, knowledge);
+      const result = await retrieveAgentKnowledge(base, token, agent, message);
+      result.managerVerification = reviewEvidenceAtManager(result);
+      result.centralVerification = { status: "unverified", checkedAt: new Date().toISOString(), reasons: ["The authenticated Central Brain gateway will independently re-check these source URLs."], items: [] };
+      return result;
     } catch (error) {
-      knowledge = { agent: activeAgent, query: message, sources: [], notice: error instanceof Error ? error.message : "Knowledge retrieval unavailable", managerVerification: { status: "unverified", checkedAt: new Date().toISOString(), reasons: ["The manager could not retrieve original source evidence."] }, centralVerification: { status: "unverified", checkedAt: new Date().toISOString(), reasons: ["The Central Brain had no source URLs to independently recheck."], items: [] } };
+      return {
+        agent, query: message, sources: [], notice: error instanceof Error ? error.message : "Knowledge retrieval unavailable",
+        managerVerification: { status: "unverified" as const, checkedAt: new Date().toISOString(), reasons: ["The responsible manager could not retrieve original source evidence."] },
+        centralVerification: { status: "unverified" as const, checkedAt: new Date().toISOString(), reasons: ["The Central Brain had no source URLs to independently recheck."], items: [] },
+      };
     }
-  }
+  }));
+  const knowledge = evidenceResults.length ? {
+    agent: evidenceResults[0].agent,
+    query: message,
+    sources: evidenceResults.flatMap(result => result.sources).slice(0, 8),
+    notice: evidenceResults.every(result => !result.sources.length) ? evidenceResults.map(result => result.notice).filter(Boolean).join(" ") : undefined,
+    managerVerification: {
+      status: evidenceResults.some(result => result.managerVerification?.status === "conflicting") ? "conflicting" as const
+        : evidenceResults.every(result => result.managerVerification?.status === "verified") ? "verified" as const
+          : evidenceResults.some(result => result.managerVerification?.status === "partially-verified") ? "partially-verified" as const : "unverified" as const,
+      checkedAt: now.toISOString(), reasons: evidenceResults.flatMap(result => result.managerVerification?.reasons || []).slice(0, 8),
+    },
+    centralVerification: {
+      status: evidenceResults.some(result => result.centralVerification?.status === "conflicting") ? "conflicting" as const
+        : evidenceResults.every(result => result.centralVerification?.status === "verified") ? "verified" as const
+          : evidenceResults.some(result => result.centralVerification?.status === "partially-verified") ? "partially-verified" as const : "unverified" as const,
+      checkedAt: now.toISOString(),
+      reasons: evidenceResults.flatMap(result => result.centralVerification?.reasons || []).slice(0, 10),
+      items: evidenceResults.flatMap(result => result.centralVerification?.items || []).slice(0, 8),
+    },
+  } : null;
+  const evidenceQuality = assessEvidenceQuality(knowledge);
+  const brainPacket = centralBrainModelPacket(plan);
+  const personalAllowed = permitted.includes("personal");
   const res = await fetch(`${base}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(plan.intent.complexity === "deep" ? 120000 : 90000),
     body: JSON.stringify({
       message,
       agent: activeAgent,
       coordinationMode,
+      brainPlan: brainPacket,
+      evidenceQuality,
       route: { confidence: routed.confidence, reason: routed.reason },
-      sourceIds: profile ? getAgentSources(profile.id).map(source => source.id) : [],
+      sourceIds: profile ? getAgentSources(profile.id).map(source => source.id) : plan.selectedAgents.flatMap(agent => getAgentSources(agent).map(source => source.id)).slice(0, 24),
       evidence: knowledge,
-      deep: !!options.deep,
+      deep: !!options.deep || plan.intent.complexity === "deep",
       now: `${now.toDateString()} ${now.toTimeString().slice(0, 5)} (${today()})`,
       style: {
         tone: data.settings.profile.tone,
         length: data.settings.profile.length,
         language: data.settings.profile.language,
-        ...(sharedGroups(data, activeAgent).includes("personal") ? { about: cut(data.settings.profile.about, 500), goals: cut(data.settings.profile.goals, 500), routine: cut(data.settings.profile.routine, 500), instructions: cut(data.settings.profile.instructions, 500), name: cut(data.settings.name, 80) } : {}),
+        ...(personalAllowed ? { about: cut(data.settings.profile.about, 500), goals: cut(data.settings.profile.goals, 500), routine: cut(data.settings.profile.routine, 500), instructions: cut(data.settings.profile.instructions, 500), name: cut(data.settings.name, 80) } : {}),
       },
-      // Memory is relevance-ranked, scope-filtered and excludes sensitive information.
-      memory: buildMemoryContext(data, message, sharedGroups(data, activeAgent)),
-      // Conversation continuity only reuses turns that were explicitly shared at creation.
-      history: buildConversationContinuity(data, sharedGroups(data, activeAgent)),
-      sharedGroups: sharedGroups(data, activeAgent),
+      memory: buildMemoryContext(data, message, permitted),
+      history: buildConversationContinuity(data, permitted).slice(-plan.contextBudget.historyTurns),
+      sharedGroups: permitted,
       memoryPolicy: {
         distinguish: ["known user-stated information", "inferred patterns", "unknown information"],
         askBeforeSensitiveReuse: true,
@@ -167,26 +203,29 @@ export async function askOnline(data: Data, token: string, message: string, opti
       context: {
         ...buildContext(data, permitted),
         personalIntelligence: buildPersonalIntelligence(data, permitted),
-        centralCoordination: coordinateAgents(data, message, permitted),
-        centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, permitted) : undefined,
+        centralCoordination: coordinateAgents(data, message, permitted, plan.selectedAgents),
+        centralOrchestration: coordinationMode || plan.intent.kind === "planning" ? buildCentralOrchestration(data, message, permitted, undefined, 8, plan.selectedAgents) : undefined,
         managerCoordination,
+        evidenceQuality,
         autonomousExternalFindings: (options.autonomyAlerts || []).slice(0, 8).map(item => ({
-          manager: String(item.manager || "information"), kind: String(item.kind || "opportunity"),
+          manager: String(item.manager || "career"), kind: String(item.kind || "opportunity"),
           title: String(item.title || "").slice(0, 220), summary: String(item.summary || "").slice(0, 700),
           source: String(item.source || ""), publisher: String(item.publisher || ""),
           publishedAt: item.publishedAt, updatedAt: item.updatedAt, retrievedAt: item.retrievedAt,
           centralCheckedAt: item.centralCheckedAt, eventDate: item.eventDate, applicationDeadline: item.applicationDeadline, managerStatus: String(item.managerStatus || "unverified"),
           centralStatus: String(item.centralStatus || "unverified"), limitations: Array.isArray(item.limitations) ? item.limitations.slice(0, 6) : [],
         })),
-        surroundings: permitted.includes("personal") ? data.settings.sky : undefined,
+        surroundings: personalAllowed ? data.settings.sky : undefined,
       },
     }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw Error(body.error || `Server error ${res.status}`);
-  const verification = knowledge?.centralVerification;
+  const verification = body.evidenceReview || knowledge?.centralVerification;
+  const verificationItems = Array.isArray(verification?.items) ? verification.items : [];
+  const verificationReasons = Array.isArray(verification?.reasons) ? verification.reasons : [];
   const reviewText = verification
-    ? `\n\nManager verification: ${knowledge?.managerVerification?.status || "unverified"}. Central Brain independent source review: ${verification.status}. Rechecked ${verification.items.length} original source(s). ${verification.reasons.slice(0, 2).join(" ")}`
+    ? `\n\nManager preliminary review: ${knowledge?.managerVerification?.status || "unverified"}. Central Brain gateway source check: ${verification.status || "unverified"}. Rechecked ${verificationItems.length} original source(s). ${verificationReasons.slice(0, 2).join(" ")}`
     : "";
   return parseReply(`${body.reply || ""}${reviewText}`);
 }

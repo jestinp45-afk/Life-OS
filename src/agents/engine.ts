@@ -154,8 +154,8 @@ const RULES: Record<AgentId, (d: Data) => Result> = {
   },
 };
 
-export function runAll(data: Data, ids: AgentId[] = AGENTS.map(a => a.id)): Run[] {
-  const createdAt = new Date().toISOString();
+export function runAll(data: Data, ids: AgentId[] = AGENTS.map(a => a.id), now = new Date()): Run[] {
+  const createdAt = now.toISOString();
   return ids.map(agentId => {
     const { hasData, notes } = RULES[agentId](data);
     const findings: Finding[] = notes.map(([key, priority, title, detail]) => ({ id: `${agentId}:${key}`, agentId, priority, title, detail, createdAt }));

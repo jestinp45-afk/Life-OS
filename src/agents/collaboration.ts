@@ -93,8 +93,12 @@ function specialistProposal(agentId: AgentId, data: Data, permitted: Group[]): C
 
 /** Central Brain's deterministic collaboration pass. Specialists return bounded proposals;
  * the coordinator alone filters, ranks and resolves them. No writes or side effects occur. */
-export function coordinateAgents(data: Data, request: string, enabledGroups: Group[]): CollaborationPlan {
-  const selected = AGENT_REGISTRY.filter(agent => DOMAIN_TERMS[agent.id].test(request) || /balanced|coordinate|whole life|across|weekly plan|daily plan/i.test(request));
+export function coordinateAgents(data: Data, request: string, enabledGroups: Group[], selectedAgentIds?: AgentId[]): CollaborationPlan {
+  // When called by the new Central Brain planner, respect its explicit specialist shortlist.
+  // Legacy local callers can continue to rely on the keyword router.
+  const selected = selectedAgentIds
+    ? AGENT_REGISTRY.filter(agent => selectedAgentIds.includes(agent.id))
+    : AGENT_REGISTRY.filter(agent => DOMAIN_TERMS[agent.id].test(request) || /balanced|coordinate|whole life|across|weekly plan|daily plan/i.test(request));
   const participants = selected.filter(agent => ACCESS[agent.id].length === 0 || ACCESS[agent.id].some(g => enabledGroups.includes(g))).map(a=>a.id);
   const proposals = participants.map(id => specialistProposal(id,data,enabledGroups)).filter((x): x is CollaborationProposal => !!x)
     .sort((a,b)=>({high:0,normal:1,low:2}[a.priority]-({high:0,normal:1,low:2}[b.priority]))).slice(0,10);
