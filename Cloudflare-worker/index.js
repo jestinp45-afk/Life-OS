@@ -44,7 +44,9 @@ function safeMemoryPacket(packet) {
 }
 
 function systemPrompt(body) {
-  const role = body.coordinationMode ? "You are the LIFE OS Central Brain and the single coordinator of all specialist input. You do not permit agents to call, message, or access one another directly." : (Object.prototype.hasOwnProperty.call(AGENTS, body.agent) ? `You are acting as this LIFE OS agent: ${AGENTS[body.agent]}` : "You are the LIFE OS Central Brain, balancing all areas of the user's life.");
+  // Specialist routing selects evidence and expertise, never a separate user-facing persona.
+  // The Central Brain remains the single conversational manager and final decision-maker.
+  const role = "You are Life-OS: the user's single, consistent personal AI assistant and Central Brain. You coordinate the four Assistant Managers and their existing specialist teams behind the scenes. You are the only voice/persona that speaks to the user and the final authority for what is communicated. Do not role-play as a separate specialist agent.";
   return [
     role,
     "COLLABORATION GOVERNANCE: When DATA.centralCoordination is present, treat it as bounded, read-only specialist advice prepared by the Central Brain. When DATA.managerCoordination is present, treat the four manager reports as read-only inputs: each manager has its own assigned existing specialist group, performs a first comparison against permitted local records, and submits a report for the Central Brain's independent second comparison. Use only the findings actually included; omitted or unshared records are unknown to you. Do not claim external research was run when externalResearch says it requires an online connector. The Central Brain alone selects specialists, combines proposals, resolves conflicts and communicates with the user. Never invent agent-to-agent messages, tool calls, shared memory or completed actions. Respect each proposal dataGroupsUsed field; never infer facts from a domain whose sharing is disabled. Every action requires the user approval already enforced by the app. When DATA.centralOrchestration is present, use it as a prioritised review of existing commitments, not as permission to execute changes. Do not invent calendar availability, move deadlines, or claim a plan was saved. Explain deferred items and conflicts clearly.",
@@ -63,6 +65,8 @@ function systemPrompt(body) {
     `REMEMBERED: ${JSON.stringify(body.memory || [])}`,
     `MEMORY POLICY: ${JSON.stringify(body.memoryPolicy || {})}`,
     `DATA: ${JSON.stringify(body.context || {})}`,
+    "PERSONAL ASSISTANT EXPERIENCE: Speak as one steady, warm, concise Life-OS companion, never as four separate chatbots. The Central Brain is the manager; the four Assistant Managers are its departments; existing specialist agents are their teams. Delegate internally, combine duplicated findings, surface disagreements, and present one clear answer. Do not ask the user to supervise departments, choose agents, or manually construct workflows. Do not turn every conversation into a task. Understand direct natural-language commands and conversational references such as 'move that to tomorrow' using the known context; ask only for one essential missing detail. Be proactive without being intrusive. Never claim to be human. Distinguish a reminder stored locally from independent external monitoring actually configured on the server.",
+    "AUTONOMOUS MANAGER REPORTS: If DATA.autonomousExternalFindings is present, treat these as read-only findings produced by the responsible manager and independently checked by the Central Brain. Refer to exact centralStatus and limitations. Do not claim an event is open, funded, eligible or upcoming unless the retained source evidence directly supports it. Distinguish the event date from the application deadline; if either date or application status is missing, say it is unconfirmed. For partially-verified or conflicting items, clearly explain the missing checks. Never apply, register, send, publish, pay or trade on the user's behalf.",
     "EXTERNAL EVIDENCE AND TWO-LEVEL REVIEW: Use only the supplied EVIDENCE for source-backed claims and cite inline as [S1], [S2] in its exact order. The responsible specialist/manager performs the first source and date review; the Central Brain must independently evaluate the centralVerification results from its own server-side re-fetch. Never treat source availability, page-title similarity, multiple search results, or a source homepage as proof that a claim is true. Only describe information as verified when managerVerification.status and centralVerification.status are both verified, the sources are direct evidence, and the source/date checks support the precise claim. Otherwise use partially verified, conflicting, or unverified wording and identify the missing check. Distinguish publication date, source updated/Last-Modified date, and retrieval/recheck timestamps; do not infer one from another. Explain metadata-only records, old publication dates, source homepages and limitations. Never fabricate a source, publication date, last-updated date, retrieval time, eligibility condition, deadline or confirmation. If evidence is empty, say external retrieval did not return matching evidence.",
     `EVIDENCE: ${JSON.stringify(body.evidence || {})}`,
   ].join("\n");
@@ -131,7 +135,7 @@ async function withinLimit(user, env) {
 }
 
 
-const PHASE2_AGENTS = new Set(["health", "diet", "study", "spiritual", "finance"]);
+const PHASE2_AGENTS = new Set(["health", "diet", "study", "spiritual", "finance", "career", "market"]);
 const cleanText = value => String(value || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim().slice(0, 1800);
 const safeFetch = async (url, headers = {}) => {
   const response = await fetch(url, { headers: { "User-Agent": "Life-OS-Knowledge/1.0 (personal learning assistant)", ...headers }, signal: AbortSignal.timeout(12000) });
@@ -198,6 +202,8 @@ const VERIFIED_SOURCE_HOSTS = new Set([
   "pubmed.ncbi.nlm.nih.gov", "www.ncbi.nlm.nih.gov", "api.openalex.org", "openalex.org",
   "doi.org", "bible-api.com", "www.rbi.org.in", "rbi.org.in", "investor.sebi.gov.in",
   "www.sebi.gov.in", "sebi.gov.in", "arxiv.org", "export.arxiv.org",
+  "www.un.org", "un.org", "www.unv.org", "unv.org", "programmes.eurodesk.eu", "youth.europa.eu",
+  "erasmus-plus.ec.europa.eu", "www.who.int", "who.int", "www.unesco.org", "unesco.org", "www.icn.ch", "icn.ch",
 ]);
 const sourceTokens = value => cleanText(value).toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(x => x.length >= 4 && !["published", "journal", "source", "record", "unknown", "check", "fulltext", "metadata"].includes(x));
 function extractPageDates(markup, lastModifiedHeader) {
@@ -268,12 +274,383 @@ async function independentlyVerifySources(sources) {
       const excerptWords = sourceTokens(source?.excerpt || "").slice(0, 45);
       const titleFound = title.length >= 8 && (text.includes(title.slice(0, 60)) || (titleWords.length > 0 && titleWords.filter(word => text.includes(word)).length / titleWords.length >= 0.65));
       const excerptMatch = excerptWords.length ? excerptWords.filter(word => text.includes(word)).length / excerptWords.length : 0;
-      return { url: url.toString(), accessible: true, finalUrl: finalUrl.toString(), httpStatus: response.status, titleFound, excerptMatch: Number(excerptMatch.toFixed(2)), publishedAt: pageDates.publishedAt, updatedAt: pageDates.updatedAt, lastModified: response.headers.get("last-modified") || undefined, recheckedAt, note: titleFound && excerptMatch >= 0.35 ? "Original source is reachable and contains matching title/content signals. Page dates were extracted where published by the source. This is a source-consistency check, not proof that every claim is true." : "The source is reachable, but its page did not clearly corroborate the submitted title and excerpt." };
+      const centralEventDate = extractEventDate(rawBody) || extractEventDate(text);
+      const centralApplicationDeadline = extractApplicationDeadline(rawBody) || extractApplicationDeadline(text);
+      const centralSignals = opportunityDetailSignals(text, centralEventDate, centralApplicationDeadline);
+      return { url: url.toString(), accessible: true, finalUrl: finalUrl.toString(), httpStatus: response.status, titleFound, excerptMatch: Number(excerptMatch.toFixed(2)), publishedAt: pageDates.publishedAt, updatedAt: pageDates.updatedAt, lastModified: response.headers.get("last-modified") || undefined, centralEventDate, centralApplicationDeadline, centralSignals, recheckedAt, note: titleFound && excerptMatch >= 0.35 ? "Original source is reachable and contains matching title/content signals. Page dates were extracted where published by the source. This is an independent retrieval check, not proof that every claim is true." : "The source is reachable, but its page did not clearly corroborate the submitted title and excerpt." };
     } catch (error) {
       return { url: url.toString(), accessible: false, titleFound: false, excerptMatch: 0, publishedAt: source?.publishedAt, recheckedAt, note: error instanceof Error ? error.message : "Source re-fetch failed." };
     }
   }));
 }
+
+
+// Phase 2: autonomous opportunity discovery, per-user alert inbox and market momentum.
+const AUTONOMY_HOSTS = new Set([
+  "www.un.org", "un.org", "www.unv.org", "unv.org", "programmes.eurodesk.eu",
+  "youth.europa.eu", "erasmus-plus.ec.europa.eu", "www.who.int", "who.int",
+  "www.unesco.org", "unesco.org", "www.icn.ch", "icn.ch"
+]);
+const AUTONOMY_SOURCE_PAGES = [
+  { url: "https://www.un.org/youthaffairs/en", publisher: "United Nations Youth Office" },
+  { url: "https://programmes.eurodesk.eu/en", publisher: "Eurodesk Opportunity Finder" },
+  { url: "https://www.unv.org/become-volunteer", publisher: "United Nations Volunteers" },
+  { url: "https://youth.europa.eu/home_en", publisher: "European Youth Portal" },
+  { url: "https://www.who.int/news-room/events", publisher: "World Health Organization events" },
+  { url: "https://www.icn.ch/events", publisher: "International Council of Nurses events" },
+];
+const OPPORTUNITY_TERMS = /youth|young people|conference|summit|meeting|forum|leadership|scholarship|volunteer|internship|exchange|fellowship|training|event|programme|program|townhall|dialogue|nursing|healthcare|health care/i;
+const safeArray = (value, max, length) => [...new Set((Array.isArray(value) ? value : []).map(x => String(x || "").trim().slice(0, length)).filter(Boolean))].slice(0, max);
+async function fetchOpportunityPage(input) {
+  let current = new URL(input);
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    if (current.protocol !== "https:" || current.username || current.password || (current.port && current.port !== "443") || !AUTONOMY_HOSTS.has(current.hostname.toLowerCase())) {
+      throw new Error("Opportunity source or redirect is outside the approved HTTPS source allowlist.");
+    }
+    const response = await fetch(current.toString(), { headers: { "User-Agent": "Life-OS-Opportunity-Research/1.0" }, redirect: "manual", signal: AbortSignal.timeout(12000) });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location || redirects === 3) throw new Error("Opportunity source redirect chain is incomplete or too long.");
+      current = new URL(location, current);
+      continue;
+    }
+    if (!response.ok) throw new Error(`Opportunity source returned HTTP ${response.status}.`);
+    return response;
+  }
+  throw new Error("Opportunity source redirect could not be completed.");
+}
+function parseOpportunityAnchors(html, baseUrl) {
+  const rows = [], seen = new Set();
+  const markup = String(html || "");
+  for (const match of markup.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const hrefMatch = match[1].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const href = hrefMatch && (hrefMatch[1] || hrefMatch[2] || hrefMatch[3]);
+    const title = cleanText(match[2]);
+    if (!href || title.length < 8 || title.length > 220 || !OPPORTUNITY_TERMS.test(title)) continue;
+    try {
+      const url = new URL(href, baseUrl);
+      if (url.protocol !== "https:" || !AUTONOMY_HOSTS.has(url.hostname.toLowerCase()) || url.username || url.password) continue;
+      url.hash = "";
+      if (seen.has(url.toString())) continue;
+      seen.add(url.toString()); rows.push({ title, url: url.toString() });
+    } catch { /* Ignore malformed links from public pages. */ }
+    if (rows.length >= 14) break;
+  }
+  return rows;
+}
+function extractEventDate(text) {
+  const value = String(text || "");
+  const structured = value.match(/"(?:startDate|start_date|eventStartDate)"\s*:\s*"([^"]+)"/i)
+    || value.match(/<meta\b[^>]*(?:property|name)=["'](?:event:start_time|event:start_date|startDate)["'][^>]*content=["']([^"']+)["']/i);
+  if (structured) {
+    const structuredIso = structured[1].match(/\b20\d{2}-\d{2}-\d{2}\b/);
+    if (structuredIso) return structuredIso[0];
+  }
+  const iso = value.match(/\b20\d{2}-\d{2}-\d{2}\b/);
+  if (iso) return iso[0];
+  const match = value.match(/\b(?:\d{1,2}(?:st|nd|rd|th)?(?:\s*[-–—]\s*\d{1,2}(?:st|nd|rd|th)?)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+20\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:\s*[-–—]\s*\d{1,2})?,?\s+20\d{2})\b/i);
+  return match ? match[0] : undefined;
+}
+function extractApplicationDeadline(text) {
+  const value = String(text || "");
+  const marker = /(?:application|registration|submission)?\s*(?:deadline|closing date|last date|apply by|register by|applications? close|registration closes)\s*(?:is|on|by|:|-)?\s*/i;
+  const found = marker.exec(value);
+  if (!found) return undefined;
+  const window = value.slice(found.index + found[0].length, found.index + found[0].length + 180);
+  return extractEventDate(window);
+}
+function parseOpportunityDate(value) {
+  if (!value) return null;
+  const clean = String(value).replace(/(\d)(st|nd|rd|th)\b/gi, "$1");
+  const iso = clean.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (iso) return new Date(Date.UTC(Number(iso[1]), Number(iso[2])-1, Number(iso[3])));
+  const dayFirst = clean.match(/\b(\d{1,2})(?:\s*[-–—]\s*\d{1,2})?\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b/i);
+  if (dayFirst) return new Date(`${dayFirst[1]} ${dayFirst[2]} ${dayFirst[3]} UTC`);
+  const monthFirst = clean.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:\s*[-–—]\s*\d{1,2})?,?\s+(20\d{2})\b/i);
+  if (monthFirst) return new Date(`${monthFirst[2]} ${monthFirst[1]} ${monthFirst[3]} UTC`);
+  return null;
+}
+const OPPORTUNITY_DETAIL_SIGNALS = {
+  applicationOpen: /apply now|applications? (?:are )?(?:open|now open)|registration (?:is )?(?:open|now open)|register now|call for applications|open call|rolling applications/i,
+  applicationClosed: /applications? (?:are )?(?:closed|now closed)|registration (?:is )?closed|deadline (?:has )?passed|applications? have closed/i,
+  eligibility: /eligib(?:le|ility)|who can apply|age (?:group|limit|range)|aged?\s+\d{1,2}|young people|participants? must|applicants? must|requirements? for applicants/i,
+  costs: /free (?:of charge|registration|to attend)?|no (?:registration )?fee|registration fee|participation fee|programme cost|program cost|fully funded|travel support|travel grant|scholarship|funding available|fees? apply/i,
+};
+function opportunityDetailSignals(text, eventDate, applicationDeadline) {
+  const date = parseOpportunityDate(eventDate);
+  const deadline = parseOpportunityDate(applicationDeadline);
+  const body = String(text || "");
+  const eventStatus = /\b(cancelled|canceled)\b/i.test(body) ? "cancelled"
+    : /\b(postponed|deferred)\b/i.test(body) ? "postponed"
+    : /\b(rescheduled|new date announced)\b/i.test(body) ? "rescheduled" : "not-stated";
+  return {
+    eventDate: !!date && Number.isFinite(date.getTime()),
+    eventDateFuture: !!date && Number.isFinite(date.getTime()) && date.getTime() >= Date.now() - 86400000,
+    applicationDeadline: !!deadline && Number.isFinite(deadline.getTime()),
+    applicationDeadlineFuture: !!deadline && Number.isFinite(deadline.getTime()) && deadline.getTime() >= Date.now() - 86400000,
+    applicationOpen: OPPORTUNITY_DETAIL_SIGNALS.applicationOpen.test(body),
+    applicationClosed: OPPORTUNITY_DETAIL_SIGNALS.applicationClosed.test(body) || (!!deadline && Number.isFinite(deadline.getTime()) && deadline.getTime() < Date.now() - 86400000),
+    eligibility: OPPORTUNITY_DETAIL_SIGNALS.eligibility.test(body),
+    costs: OPPORTUNITY_DETAIL_SIGNALS.costs.test(body),
+    eventStatus,
+  };
+}
+function opportunityMatches(candidate, topics, regions = []) {
+  const corpus = `${candidate.title} ${candidate.excerpt}`.toLowerCase();
+  const defaults = ["youth", "conference", "meeting", "leadership", "scholarship", "volunteer", "internship", "exchange", "nursing", "healthcare", "health care"];
+  const tokens = [...defaults, ...topics.flatMap(topic => String(topic).toLowerCase().split(/[^a-z0-9]+/).filter(x => x.length > 3))];
+  const topicMatch = tokens.some(token => corpus.includes(token));
+  const regionTerms = regions.map(x => String(x || "").trim().toLowerCase()).filter(x => x && !["global", "worldwide", "anywhere"].includes(x));
+  const regionMatch = !regionTerms.length || /online|virtual|remote|global|worldwide/i.test(corpus) || regionTerms.some(region => corpus.includes(region));
+  // Listings with no location details are kept as partially relevant rather than silently discarded.
+  const locationMentioned = /\b(?:location|venue|held in|takes place in|hosted in|country)\b/i.test(corpus);
+  const locationUnknown = !locationMentioned;
+  return topicMatch && (regionMatch || locationUnknown);
+}
+async function getOpportunityCandidates() {
+  const pages = await Promise.all(AUTONOMY_SOURCE_PAGES.map(async source => {
+    try {
+      const response = await fetchOpportunityPage(source.url);
+      return { source, html: await response.text() };
+    } catch { return null; }
+  }));
+  const found = [], seen = new Set();
+  for (const page of pages) {
+    if (!page) continue;
+    for (const link of parseOpportunityAnchors(page.html, page.source.url)) {
+      if (seen.has(link.url)) continue;
+      seen.add(link.url);
+      found.push({ ...link, sourcePublisher: page.source.publisher });
+    }
+  }
+  return found.slice(0, 24);
+}
+async function inspectOpportunity(candidate) {
+  const retrievedAt = new Date().toISOString();
+  try {
+    const url = new URL(candidate.url);
+    if (url.protocol !== "https:" || !AUTONOMY_HOSTS.has(url.hostname.toLowerCase())) throw new Error("The opportunity link is outside the approved source list.");
+    const response = await fetchOpportunityPage(url.toString());
+    const html = await response.text();
+    const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = cleanText(titleTag?.[1] || candidate.title).slice(0, 220);
+    const excerpt = cleanText(html).slice(0, 1800);
+    const dates = extractPageDates(html, response.headers.get("last-modified"));
+    const eventDate = extractEventDate(html) || extractEventDate(excerpt);
+    const applicationDeadline = extractApplicationDeadline(html) || extractApplicationDeadline(excerpt);
+    const signals = opportunityDetailSignals(excerpt, eventDate, applicationDeadline);
+    const titleMatch = title.toLowerCase().includes(candidate.title.toLowerCase().slice(0, 18)) || candidate.title.toLowerCase().includes(title.toLowerCase().slice(0, 18));
+    const relevant = OPPORTUNITY_TERMS.test(`${title} ${excerpt}`);
+    const managerReasons = [];
+    if (!titleMatch) managerReasons.push("The destination page title differs from the listing title; confirm the organiser and event manually.");
+    if (!dates.publishedAt && !dates.updatedAt) managerReasons.push("No publication or last-updated date was exposed by the source metadata.");
+    if (!signals.eventDate) managerReasons.push("A readable event date was not extracted from the original page.");
+    else if (!signals.eventDateFuture) managerReasons.push("The extracted event date appears to be in the past or could not be confirmed as upcoming.");
+    if (!signals.applicationDeadline) managerReasons.push("A dated application or registration deadline was not extracted; confirm whether the opportunity is still open.");
+    else if (!signals.applicationDeadlineFuture) managerReasons.push("The extracted application deadline appears to have passed.");
+    if (signals.eventStatus !== "not-stated") managerReasons.push(`The source contains an event status signal: ${signals.eventStatus}. Recheck the organiser's latest notice before making plans.`);
+    if (signals.applicationClosed) managerReasons.push("The source indicates that applications or registration are closed; this should not be presented as an open opportunity.");
+    else if (!signals.applicationOpen) managerReasons.push("The page did not clearly establish whether applications or registration are open.");
+    if (!signals.eligibility) managerReasons.push("The page did not expose sufficient eligibility or participant requirements.");
+    if (!signals.costs) managerReasons.push("Fees, funding or travel-cost conditions were not clearly established.");
+    if (!relevant) managerReasons.push("The destination page does not clearly match the selected opportunity categories.");
+    const complete = titleMatch && !!(dates.publishedAt || dates.updatedAt) && signals.eventDateFuture && signals.applicationDeadlineFuture && signals.eventStatus === "not-stated" && signals.applicationOpen && !signals.applicationClosed && signals.eligibility && signals.costs && relevant;
+    const managerStatus = complete ? "verified" : (relevant && excerpt.length > 100 ? "partially-verified" : "unverified");
+    return {
+      title, url: url.toString(), publisher: candidate.sourcePublisher, excerpt: excerpt.slice(0, 700),
+      publishedAt: dates.publishedAt, updatedAt: dates.updatedAt, retrievedAt, eventDate, applicationDeadline,
+      managerStatus, managerReasons, relevant, signals,
+    };
+  } catch (error) {
+    return { title: candidate.title, url: candidate.url, publisher: candidate.sourcePublisher, excerpt: "", retrievedAt, managerStatus: "unverified", managerReasons: [error instanceof Error ? error.message : "The destination page could not be checked."], relevant: false, signals: {} };
+  }
+}
+async function verifyOpportunityAtCentral(item) {
+  if (!item.excerpt || item.managerStatus === "unverified") return { status: "unverified", reasons: ["The manager could not retrieve adequate destination-page evidence."], checkedAt: new Date().toISOString() };
+  const rows = await independentlyVerifySources([{ title: item.title, url: item.url, excerpt: item.excerpt, publishedAt: item.publishedAt, updatedAt: item.updatedAt, directEvidence: true }]);
+  const evidence = rows[0];
+  if (!evidence) return { status: "unverified", reasons: ["The Central Brain did not receive a source recheck result."], checkedAt: new Date().toISOString() };
+  const dates = !!(evidence.publishedAt || evidence.updatedAt || evidence.lastModified);
+  const reasons = [];
+  if (!evidence.accessible) reasons.push(evidence.note);
+  if (!evidence.titleFound || evidence.excerptMatch < 0.35) reasons.push("Independent retrieval did not sufficiently match the title and supporting page text.");
+  if (!dates) reasons.push("The independent retrieval found no publication or last-updated date.");
+  const managerDate = parseOpportunityDate(item.eventDate);
+  const centralDate = parseOpportunityDate(evidence.centralEventDate);
+  const managerDeadline = parseOpportunityDate(item.applicationDeadline);
+  const centralDeadline = parseOpportunityDate(evidence.centralApplicationDeadline);
+  const dateMatches = !!managerDate && !!centralDate && Math.abs(managerDate.getTime() - centralDate.getTime()) <= 86400000;
+  const deadlineMatches = !!managerDeadline && !!centralDeadline && Math.abs(managerDeadline.getTime() - centralDeadline.getTime()) <= 86400000;
+  if (!dateMatches) reasons.push("The event date was missing or did not match between manager and Central Brain retrievals.");
+  if (!deadlineMatches) reasons.push("The application or registration deadline was missing or did not match between manager and Central Brain retrievals.");
+  const signals = evidence.centralSignals || {};
+  if (signals.applicationClosed) reasons.push("The Central Brain independently found that applications or registration appear closed.");
+  else if (!signals.applicationOpen) reasons.push("The Central Brain could not independently confirm open registration or application status.");
+  if (!signals.eligibility) reasons.push("The Central Brain could not independently confirm eligibility requirements.");
+  if (!signals.costs) reasons.push("The Central Brain could not independently confirm fees, funding or travel-cost conditions.");
+  const good = evidence.accessible && evidence.titleFound && evidence.excerptMatch >= 0.35 && dates && dateMatches && signals.eventDateFuture && signals.applicationDeadlineFuture && signals.eventStatus === "not-stated" && signals.applicationOpen && !signals.applicationClosed && signals.eligibility && signals.costs;
+  const applicationStateDisagrees = !!item.signals && (item.signals.applicationClosed !== signals.applicationClosed || item.signals.applicationOpen !== signals.applicationOpen);
+  const eventDateDisagrees = !!managerDate && !!centralDate && Math.abs(managerDate.getTime() - centralDate.getTime()) > 86400000;
+  const deadlineDisagrees = !!managerDeadline && !!centralDeadline && Math.abs(managerDeadline.getTime() - centralDeadline.getTime()) > 86400000;
+  const eventStatusDisagrees = !!item.signals && item.signals.eventStatus !== signals.eventStatus;
+  if (item.managerStatus === "conflicting" || (item.signals?.eventDateFuture && signals.eventDateFuture === false) || applicationStateDisagrees || eventDateDisagrees || deadlineDisagrees || eventStatusDisagrees) {
+    reasons.push("The manager and Central Brain checks disagree on a material event detail.");
+    return { status: "conflicting", reasons, checkedAt: evidence.recheckedAt, publishedAt: evidence.publishedAt, updatedAt: evidence.updatedAt || evidence.lastModified };
+  }
+  if (!good && !reasons.length) reasons.push("The Central Brain could not verify all required event, eligibility, application and cost fields.");
+  return { status: good && item.managerStatus === "verified" ? "verified" : (evidence.accessible ? "partially-verified" : "unverified"), reasons, checkedAt: evidence.recheckedAt, publishedAt: evidence.publishedAt, updatedAt: evidence.updatedAt || evidence.lastModified };
+}
+function alertId(userId, url) { return `${userId}:${url}`.slice(0, 600); }
+async function scanAutonomyUser(env, userId, preferences, suppliedCandidates) {
+  const topics = safeArray(JSON.parse(preferences.topics_json || "[]"), 16, 80);
+  const regions = safeArray(JSON.parse(preferences.regions_json || "[]"), 6, 60);
+  const discovered = suppliedCandidates || await getOpportunityCandidates();
+  // Revisit older discoveries even if an organiser has removed their link from the listing page.
+  const previous = await env.AUTONOMY_DB.prepare("SELECT id,title,url,publisher,retrieved_at FROM autonomy_alerts WHERE user_id=? AND kind='opportunity' ORDER BY retrieved_at ASC LIMIT 6").bind(userId).all();
+  const known = (previous.results || []).map(row => ({ title: row.title, url: row.url, sourcePublisher: row.publisher }));
+  const merged = [], seen = new Set();
+  for (const candidate of [...known, ...discovered]) {
+    if (!candidate?.url || seen.has(candidate.url)) continue;
+    seen.add(candidate.url); merged.push(candidate);
+  }
+  const selected = merged.slice(0, 12);
+  const checked = await Promise.all(selected.map(async candidate => {
+    const existing = await env.AUTONOMY_DB.prepare("SELECT id,title,summary,published_at,updated_at,retrieved_at,central_checked_at,event_date,application_deadline,manager_status,central_status,limitations_json,created_at FROM autonomy_alerts WHERE user_id=? AND url=? LIMIT 1").bind(userId, candidate.url).first();
+    const item = await inspectOpportunity(candidate);
+    if (!item.relevant && !existing) return { scanned: 1, inserted: 0 };
+    if (!opportunityMatches(item, topics, regions) && !existing) return { scanned: 1, inserted: 0 };
+    const central = await verifyOpportunityAtCentral(item);
+    const limitations = [...item.managerReasons, ...central.reasons];
+    const summary = item.excerpt || "The original opportunity source could not currently be retrieved. Its previous status may now be out of date; open the source and confirm with the organiser.";
+    const id = alertId(userId, item.url);
+    const now = new Date().toISOString();
+    if (existing) {
+      const materialChange = existing.manager_status !== item.managerStatus
+        || existing.central_status !== central.status
+        || (existing.event_date || "") !== (item.eventDate || "")
+        || (existing.application_deadline || "") !== (item.applicationDeadline || "")
+        || (existing.published_at || "") !== (item.publishedAt || "")
+        || (existing.updated_at || "") !== (central.updatedAt || item.updatedAt || "")
+        || (existing.limitations_json || "[]") !== JSON.stringify(limitations);
+      await env.AUTONOMY_DB.prepare(`UPDATE autonomy_alerts SET title=?,summary=?,publisher=?,published_at=?,updated_at=?,retrieved_at=?,central_checked_at=?,event_date=?,application_deadline=?,manager_status=?,central_status=?,limitations_json=?,created_at=? WHERE user_id=? AND url=?`)
+        .bind(item.title, summary.slice(0,700), item.publisher, item.publishedAt || null, central.updatedAt || item.updatedAt || null, item.retrievedAt, central.checkedAt || null, item.eventDate || null, item.applicationDeadline || null, item.managerStatus, central.status, JSON.stringify(limitations), materialChange ? now : existing.created_at, userId, item.url).run();
+      return { scanned: 1, inserted: materialChange ? 1 : 0 };
+    }
+    await env.AUTONOMY_DB.prepare(`INSERT OR IGNORE INTO autonomy_alerts (id,user_id,manager,kind,title,summary,url,publisher,published_at,updated_at,retrieved_at,central_checked_at,event_date,application_deadline,manager_status,central_status,limitations_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(id,userId,"information","opportunity",item.title,summary.slice(0,700),item.url,item.publisher,item.publishedAt||null,central.updatedAt||item.updatedAt||null,item.retrievedAt,central.checkedAt||null,item.eventDate||null,item.applicationDeadline||null,item.managerStatus,central.status,JSON.stringify(limitations),now).run();
+    return { scanned: 1, inserted: 1 };
+  }));
+  let scanned = 0, inserted = 0;
+  for (const result of checked) { scanned += result.scanned; inserted += result.inserted; }
+  await env.AUTONOMY_DB.prepare("UPDATE autonomy_preferences SET last_scan_at=? WHERE user_id=?").bind(new Date().toISOString(),userId).run();
+  return { scanned, newFindings: inserted };
+}
+async function runAutonomyScheduled(env) {
+  if (!env.AUTONOMY_DB) { console.log("Autonomy schedule skipped: AUTONOMY_DB is not configured."); return; }
+  const rows = await env.AUTONOMY_DB.prepare("SELECT user_id,topics_json,regions_json,market_symbols_json FROM autonomy_preferences WHERE enabled=1 LIMIT 20").all();
+  if (!(rows.results || []).length) { console.log("Autonomy schedule: no users have opted in."); return; }
+  const candidates = await getOpportunityCandidates();
+  let scanned = 0, newFindings = 0;
+  for (const row of rows.results || []) {
+    try {
+      const result = await scanAutonomyUser(env, row.user_id, row, candidates);
+      scanned += result.scanned; newFindings += result.newFindings;
+      const market = await scanMarketUser(env, row.user_id, row);
+      scanned += market.scanned; newFindings += market.newFindings;
+    } catch (error) { console.log(`Autonomy scan failed for user ${row.user_id}: ${String(error).slice(0,180)}`); }
+  }
+  try { await env.AUTONOMY_DB.prepare("DELETE FROM autonomy_alerts WHERE created_at < ?").bind(new Date(Date.now()-180*86400000).toISOString()).run(); } catch (error) { console.log(`Autonomy retention cleanup skipped: ${String(error).slice(0,120)}`); }
+  console.log(`Autonomy schedule finished: ${scanned} candidates inspected, ${newFindings} new findings for ${(rows.results||[]).length} enabled user(s).`);
+}
+async function signAutonomyToken(claims, env) {
+  if (!env.AUTONOMY_TOKEN_SECRET || env.AUTONOMY_TOKEN_SECRET.length < 32) throw new Error("AUTONOMY_TOKEN_SECRET is not configured with at least 32 characters.");
+  const header = btoa(JSON.stringify({ alg: "HS256", typ: "JWT" })).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const payload = btoa(JSON.stringify(claims)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const data = `${header}.${payload}`;
+  const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTONOMY_TOKEN_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data)));
+  const sig = btoa(String.fromCharCode(...signature)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  return `${data}.${sig}`;
+}
+async function verifyAutonomyToken(token, env) {
+  if (!token || !env.AUTONOMY_TOKEN_SECRET || env.AUTONOMY_TOKEN_SECRET.length < 32) return null;
+  try {
+    const parts = token.split("."); if (parts.length !== 3) return null;
+    const header = json(parts[0]), claims = json(parts[1]);
+    if (header.alg !== "HS256" || claims.aud !== "life-os-autonomy-device" || claims.scope !== "alerts:read" || !claims.sub || !claims.exp || claims.exp < Math.floor(Date.now()/1000)) return null;
+    const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTONOMY_TOKEN_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    return await crypto.subtle.verify("HMAC", key, decode(parts[2]), enc.encode(`${parts[0]}.${parts[1]}`)) ? claims : null;
+  } catch { return null; }
+}
+async function readMarketQuote(symbol) {
+  const encoded = encodeURIComponent(symbol);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=3mo&interval=1d&events=div%2Csplits`;
+  const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 Life-OS market overview" }, signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw new Error(`Market source returned HTTP ${response.status}`);
+  const body = await response.json();
+  const result = body?.chart?.result?.[0];
+  if (!result) throw new Error(body?.chart?.error?.description || "No market quote returned.");
+  const timestamps = result.timestamp || [], values = result.indicators?.quote?.[0]?.close || [];
+  const points = timestamps.map((t,i)=>({at:t,close:Number(values[i])})).filter(x=>Number.isFinite(x.close)&&x.close>0);
+  if (points.length < 5) throw new Error("Not enough usable trading-day history to estimate momentum.");
+  const latest=points[points.length-1].close;
+  const pct = (prior) => prior ? ((latest/prior)-1)*100 : null;
+  const daily=[]; for(let i=1;i<points.length;i++) daily.push(points[i].close/points[i-1].close-1);
+  const avg=daily.reduce((a,b)=>a+b,0)/daily.length;
+  const variance=daily.reduce((a,b)=>a+(b-avg)**2,0)/Math.max(1,daily.length-1);
+  const volatility=Math.sqrt(variance)*Math.sqrt(252)*100;
+  const monthIndex=Math.max(0,points.length-22), quarterIndex=0;
+  return {symbol,latestClose:Number(latest.toFixed(4)),currency:result.meta?.currency||"",exchange:result.meta?.exchangeName||"",changePercent:Number((pct(points[monthIndex].close)||0).toFixed(2)),threeMonthChangePercent:pct(points[quarterIndex].close)===null?null:Number(pct(points[quarterIndex].close).toFixed(2)),annualisedVolatility:Number(volatility.toFixed(1)),observations:points.length,asOf:new Date(points[points.length-1].at*1000).toISOString(),sourceUrl:`https://finance.yahoo.com/quote/${encoded}/`,note:"Calculated from daily closing prices over the returned 3-month window. Price data may be delayed, incomplete or unavailable for some symbols."};
+}
+
+
+async function scanMarketUser(env, userId, preferences) {
+  const symbols = safeArray(JSON.parse(preferences.market_symbols_json || "[]"), 12, 20)
+    .map(x => x.toUpperCase()).filter(x => /^[A-Z0-9.^=_-]{1,20}$/.test(x));
+  if (!symbols.length) return { scanned: 0, newFindings: 0 };
+  const day = new Date().toISOString().slice(0, 10);
+  const observations = [];
+  for (const symbol of symbols) {
+    try {
+      const managerQuote = await readMarketQuote(symbol);
+      // A separate re-fetch is a consistency check, not independent-source confirmation.
+      const centralQuote = await readMarketQuote(symbol);
+      const delta = Math.abs(centralQuote.latestClose - managerQuote.latestClose) / Math.max(managerQuote.latestClose, 0.000001);
+      const asOfMatches = centralQuote.asOf === managerQuote.asOf;
+      const conflicting = delta > 0.015 || (!asOfMatches && delta > 0.005);
+      observations.push({ ...managerQuote, conflicting, centralQuote });
+    } catch (error) {
+      console.log(`Market scan failed for ${symbol}: ${String(error).slice(0,160)}`);
+    }
+  }
+  if (!observations.length) return { scanned: symbols.length, newFindings: 0 };
+  observations.sort((a,b) => b.changePercent - a.changePercent);
+  const strongest = observations[0];
+  const mostVolatile = [...observations].sort((a,b) => b.annualisedVolatility - a.annualisedVolatility)[0];
+  const conflicting = observations.some(item => item.conflicting);
+  const summary = [
+    `Watchlist reviewed: ${observations.length} of ${symbols.length} symbol(s) returned usable recent history.`,
+    `Strongest 1-month historical movement in this watchlist: ${strongest.symbol} at ${strongest.changePercent >= 0 ? "+" : ""}${strongest.changePercent}%. Its latest available close was ${strongest.currency || ""} ${strongest.latestClose} (${strongest.asOf}).`,
+    `Highest annualised historical daily volatility estimate: ${mostVolatile.symbol} at ${mostVolatile.annualisedVolatility}%. This describes past fluctuations, not total or future risk.`,
+    `Other watchlist observations: ${observations.slice(1,6).map(q => `${q.symbol} ${q.changePercent >= 0 ? "+" : ""}${q.changePercent}% over the sampled month`).join("; ") || "none"}.`,
+    "This is a historical momentum comparison within the user's watchlist, not a forecast, safety rating or buy/sell recommendation."
+  ].join(" ");
+  const limitations = [
+    "The Progress & Finance Manager retrieved the public chart feed and the Central Brain re-fetched it for a consistency check.",
+    "All prices come from the same public market-data provider; no independent second vendor was configured, so this report is only partially verified.",
+    "Prices may be delayed, incomplete, adjusted or unavailable. Historical volatility does not cover all market, liquidity, concentration or company-specific risks.",
+    "The fastest recent growth in this watchlist does not mean the security is suitable, safe or likely to continue rising.",
+    "Life-OS does not predict guaranteed returns, issue personalised trading instructions or place trades."
+  ];
+  if (conflicting) limitations.push("At least one separate Central Brain retrieval differed materially from the manager retrieval; inspect the source before relying on those values.");
+  const id = `${userId}:market-watchlist:${day}`.slice(0, 600);
+  const url = `${strongest.sourceUrl}#life-os-watchlist-${day}`;
+  const status = conflicting ? "conflicting" : "partially-verified";
+  await env.AUTONOMY_DB.prepare(`INSERT OR IGNORE INTO autonomy_alerts (id,user_id,manager,kind,title,summary,url,publisher,published_at,updated_at,retrieved_at,central_checked_at,event_date,application_deadline,manager_status,central_status,limitations_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id,userId,"progress-finance","market","Daily watchlist momentum and risk review",summary,url,"Yahoo Finance public chart endpoint",null,strongest.asOf,new Date().toISOString(),new Date().toISOString(),null,null,"partially-verified",status,JSON.stringify(limitations),new Date().toISOString()).run();
+  return { scanned: symbols.length, newFindings: 1 };
+}
+
 
 
 const socialProviderConfig = (provider, env) => {
@@ -315,6 +692,9 @@ async function socialConnection(env, userId, provider) {
 }
 
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runAutonomyScheduled(env));
+  },
   async fetch(req, env) {
     const origin = req.headers.get("Origin");
     const allowed = list(env.ALLOWED_ORIGIN);
@@ -372,11 +752,74 @@ export default {
     }
 
     const auth = req.headers.get("Authorization") || "";
-    const claims = await verifyJwt(auth.startsWith("Bearer ") ? auth.slice(7) : "", env);
+    const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    let claims = await verifyJwt(bearer, env);
+    let deviceTokenMode = false;
+    if (!claims && path === "/api/autonomy/briefing" && req.method === "GET") {
+      const deviceClaims = await verifyAutonomyToken(bearer, env);
+      if (deviceClaims) { claims = { sub: deviceClaims.sub, email: deviceClaims.email }; deviceTokenMode = true; }
+    }
     if (!claims) return out({ error: "Valid signed session token required" }, 401);
     const emails = list(env.ALLOWED_EMAILS).map(x => x.toLowerCase());
     if (!emails.length) return out({ error: "ALLOWED_EMAILS is not configured" }, 503);
     if (!emails.includes(String(claims.email || "").toLowerCase())) return out({ error: "This account is not allowed" }, 403);
+    if (deviceTokenMode && !(path === "/api/autonomy/briefing" && req.method === "GET")) return out({ error: "The background device token is read-only and can only access its owner's alert inbox." }, 403);
+
+    if (path.startsWith("/api/autonomy/") || path === "/api/market/quotes") {
+      if (!(await withinLimit(claims.sub, env))) return out({ error: "Rate limit exceeded" }, 429);
+      if (path === "/api/market/quotes" && req.method === "POST") {
+        let body; try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+        const symbols = safeArray(body?.symbols, 12, 20).map(x => x.toUpperCase()).filter(x => /^[A-Z0-9.^=_-]{1,20}$/.test(x));
+        if (!symbols.length) return out({ error: "Provide at least one supported market symbol. For NSE-listed shares use the .NS suffix (for example TCS.NS)." }, 400);
+        const quotes = await Promise.all(symbols.map(async symbol => { try { return await readMarketQuote(symbol); } catch (error) { return { symbol, error: error instanceof Error ? error.message : "Quote unavailable." }; } }));
+        return out({ retrievedAt: new Date().toISOString(), provider: "Yahoo Finance public chart endpoint", educationalOnly: true, quotes });
+      }
+      if (!env.AUTONOMY_DB) return out({ error: "Background intelligence database is not configured. Create the AUTONOMY_DB D1 database and apply autonomy-schema.sql." }, 503);
+      if (path === "/api/autonomy/preferences" && req.method === "GET") {
+        const row = await env.AUTONOMY_DB.prepare("SELECT enabled,topics_json,regions_json,market_symbols_json,updated_at,last_scan_at FROM autonomy_preferences WHERE user_id=?").bind(claims.sub).first();
+        const preferences = row ? { enabled: !!row.enabled, topics: JSON.parse(row.topics_json||"[]"), regions: JSON.parse(row.regions_json||"[]"), marketSymbols: JSON.parse(row.market_symbols_json||"[]"), updatedAt: row.updated_at, lastScanAt: row.last_scan_at } : { enabled:false, topics:["youth conferences","global youth meetings","leadership summits","scholarships","volunteering","internships","nursing and healthcare conferences"], regions:["Global","India"], marketSymbols:[] };
+        return out({ preferences });
+      }
+      if (path === "/api/autonomy/preferences" && req.method === "POST") {
+        let body; try { body = await req.json(); } catch { return out({ error: "Invalid JSON" }, 400); }
+        const topics=safeArray(body?.topics,16,80), regions=safeArray(body?.regions,6,60), symbols=safeArray(body?.marketSymbols,12,20).map(x=>x.toUpperCase()).filter(x=>/^[A-Z0-9.^=_-]{1,20}$/.test(x));
+        const enabled=body?.enabled===true;
+        await env.AUTONOMY_DB.prepare(`INSERT INTO autonomy_preferences(user_id,enabled,topics_json,regions_json,market_symbols_json,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,topics_json=excluded.topics_json,regions_json=excluded.regions_json,market_symbols_json=excluded.market_symbols_json,updated_at=excluded.updated_at`).bind(claims.sub,enabled?1:0,JSON.stringify(topics),JSON.stringify(regions),JSON.stringify(symbols),new Date().toISOString()).run();
+        return out({ preferences:{enabled,topics,regions,marketSymbols:symbols,updatedAt:new Date().toISOString()} });
+      }
+      if (path === "/api/autonomy/device-token" && req.method === "POST") {
+        const pref=await env.AUTONOMY_DB.prepare("SELECT enabled FROM autonomy_preferences WHERE user_id=?").bind(claims.sub).first();
+        if (!pref?.enabled) return out({ error: "Enable background intelligence first." }, 409);
+        const now=Math.floor(Date.now()/1000), expiresAt=now+90*24*60*60;
+        try { const token=await signAutonomyToken({sub:claims.sub,email:claims.email,aud:"life-os-autonomy-device",scope:"alerts:read",iat:now,exp:expiresAt},env); return out({token,expiresAt:new Date(expiresAt*1000).toISOString(),scope:"alerts:read"}); }
+        catch(error){ return out({error:error instanceof Error?error.message:"Could not issue a scoped background token."},503); }
+      }
+      if (path === "/api/autonomy/briefing" && req.method === "GET") {
+        const pref=await env.AUTONOMY_DB.prepare("SELECT enabled FROM autonomy_preferences WHERE user_id=?").bind(claims.sub).first();
+        if (!pref?.enabled) return out({alerts:[],enabled:false});
+        const url=new URL(req.url), since=url.searchParams.get("since"), afterId=url.searchParams.get("afterId")||"", initial=url.searchParams.get("initial")==="1", limit=Math.min(40,Math.max(1,Number(url.searchParams.get("limit")||20)));
+        const rows=since
+          ? (afterId
+            ? await env.AUTONOMY_DB.prepare("SELECT * FROM autonomy_alerts WHERE user_id=? AND (created_at>? OR (created_at=? AND id>?)) ORDER BY created_at ASC,id ASC LIMIT ?").bind(claims.sub,since,since,afterId,limit).all()
+            : await env.AUTONOMY_DB.prepare("SELECT * FROM autonomy_alerts WHERE user_id=? AND created_at>? ORDER BY created_at ASC,id ASC LIMIT ?").bind(claims.sub,since,limit).all())
+          : initial
+            ? await env.AUTONOMY_DB.prepare("SELECT * FROM autonomy_alerts WHERE user_id=? AND created_at>=? ORDER BY created_at ASC,id ASC LIMIT ?").bind(claims.sub,new Date(Date.now()-72*3600000).toISOString(),limit).all()
+            : await env.AUTONOMY_DB.prepare("SELECT * FROM autonomy_alerts WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ?").bind(claims.sub,limit).all();
+        const alerts=(rows.results||[]).map(row=>({id:row.id,manager:row.manager,kind:row.kind,title:row.title,summary:row.summary,url:row.url,publisher:row.publisher,publishedAt:row.published_at||undefined,updatedAt:row.updated_at||undefined,retrievedAt:row.retrieved_at,centralCheckedAt:row.central_checked_at||undefined,eventDate:row.event_date||undefined,applicationDeadline:row.application_deadline||undefined,managerStatus:row.manager_status,centralStatus:row.central_status,limitations:JSON.parse(row.limitations_json||"[]"),createdAt:row.created_at,readAt:row.read_at||undefined}));
+        return out({alerts,enabled:true,checkedAt:new Date().toISOString()});
+      }
+      if (path === "/api/autonomy/run-now" && req.method === "POST") {
+        const row=await env.AUTONOMY_DB.prepare("SELECT user_id,topics_json,regions_json,market_symbols_json,enabled FROM autonomy_preferences WHERE user_id=?").bind(claims.sub).first();
+        if (!row?.enabled) return out({error:"Enable independent monitoring before running a research scan."},409);
+        try {
+          const opportunities=await scanAutonomyUser(env,claims.sub,row);
+          const markets=await scanMarketUser(env,claims.sub,row);
+          return out({scanned:opportunities.scanned+markets.scanned,newFindings:opportunities.newFindings+markets.newFindings,
+            message:"Information Manager opportunity checks and Progress & Finance market retrievals completed. The Central Brain independently rechecked opportunity source pages and re-fetched market data; single-provider market observations remain partially verified."});
+        } catch(error){ return out({error:error instanceof Error?error.message:"Autonomous research scan failed."},502); }
+      }
+      return out({error:"Autonomy endpoint not found"},404);
+    }
 
     if (path.startsWith("/api/social/")) {
       if (!(await withinLimit(claims.sub, env))) return out({ error: "Rate limit exceeded" }, 429);
