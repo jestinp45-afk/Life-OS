@@ -2,9 +2,9 @@ name = "life-os"
 main = "index.js"
 compatibility_date = "2025-01-01"
 
-# UTC schedule: periodic research scans. Work only runs for users who opt in.
+# UTC schedule: scans four opted-in users per run in rotating order; Android delivery is separately controlled by WorkManager.
 [triggers]
-crons = ["0 */6 * * *"]
+crons = ["0 */2 * * *"]
 
 [vars]
 # https://localhost is the Android app. Add your web address after a comma if you host one.
@@ -41,8 +41,10 @@ new_sqlite_classes = ["Limiter"]
 # Register https://YOUR-WORKER-DOMAIN/api/social/oauth/callback as the exact
 # OAuth redirect URI in both provider developer consoles.
 
-# Phase 2 autonomous research. Create the D1 database, then uncomment and
+# Phase 3 autonomous research. Create the D1 database, then uncomment and
 # replace the id below before deployment. The cron safely skips until this exists.
+# Existing databases: run migrations/0002_phase3_intelligence.sql exactly once.
+# Fresh databases: apply autonomy-schema.sql instead.
 # [[d1_databases]]
 # binding = "AUTONOMY_DB"
 # database_name = "life-os-autonomy"

@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS autonomy_preferences (
   regions_json TEXT NOT NULL DEFAULT '[]',
   market_symbols_json TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL,
-  last_scan_at TEXT
+  last_scan_at TEXT,
+  opportunity_cursor INTEGER NOT NULL DEFAULT 0,
+  market_cursor INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS autonomy_alerts (
@@ -29,9 +31,12 @@ CREATE TABLE IF NOT EXISTS autonomy_alerts (
   manager_status TEXT NOT NULL,
   central_status TEXT NOT NULL,
   limitations_json TEXT NOT NULL DEFAULT '[]',
+  details_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL,
   read_at TEXT,
   UNIQUE(user_id, url)
 );
 CREATE INDEX IF NOT EXISTS idx_autonomy_alerts_user_created ON autonomy_alerts(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_autonomy_preferences_enabled ON autonomy_preferences(enabled);
+
+CREATE INDEX IF NOT EXISTS idx_autonomy_alerts_user_kind ON autonomy_alerts(user_id, kind, retrieved_at);
