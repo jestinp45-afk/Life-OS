@@ -93,7 +93,7 @@ export function parseReply(raw: string): { text: string; actions: Action[] } {
   return { text: text.trim() || "No response returned.", actions };
 }
 
-export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle } = {}) {
+export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle; autonomyAlerts?: Array<Record<string, unknown>> } = {}) {
   const base = (import.meta.env.VITE_AI_WORKER_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) throw Error("No AI server address was set when this app was built.");
   if (!token) throw Error("Sign in first.");
@@ -164,7 +164,22 @@ export async function askOnline(data: Data, token: string, message: string, opti
         neverPresentInferenceAsFact: true,
         askWhenUncertain: true,
       },
-      context: { ...buildContext(data, permitted), personalIntelligence: buildPersonalIntelligence(data, permitted), centralCoordination: coordinateAgents(data, message, permitted), centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, permitted) : undefined, managerCoordination, surroundings: permitted.includes("personal") ? data.settings.sky : undefined },
+      context: {
+        ...buildContext(data, permitted),
+        personalIntelligence: buildPersonalIntelligence(data, permitted),
+        centralCoordination: coordinateAgents(data, message, permitted),
+        centralOrchestration: coordinationMode ? buildCentralOrchestration(data, message, permitted) : undefined,
+        managerCoordination,
+        autonomousExternalFindings: (options.autonomyAlerts || []).slice(0, 8).map(item => ({
+          manager: String(item.manager || "information"), kind: String(item.kind || "opportunity"),
+          title: String(item.title || "").slice(0, 220), summary: String(item.summary || "").slice(0, 700),
+          source: String(item.source || ""), publisher: String(item.publisher || ""),
+          publishedAt: item.publishedAt, updatedAt: item.updatedAt, retrievedAt: item.retrievedAt,
+          centralCheckedAt: item.centralCheckedAt, eventDate: item.eventDate, applicationDeadline: item.applicationDeadline, managerStatus: String(item.managerStatus || "unverified"),
+          centralStatus: String(item.centralStatus || "unverified"), limitations: Array.isArray(item.limitations) ? item.limitations.slice(0, 6) : [],
+        })),
+        surroundings: permitted.includes("personal") ? data.settings.sky : undefined,
+      },
     }),
   });
   const body = await res.json().catch(() => ({}));
