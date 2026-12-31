@@ -13,7 +13,7 @@ export type ManagerReport = {
   findings: ManagerFinding[];
   generatedAt: string;
   firstVerification: { status: VerificationStatus; method: string; checkedAt: string; reasons: string[] };
-  externalResearch: { status: "not-run" | "requires-online-connector"; note: string };
+  externalResearch: { status: "not-run" | "requires-online-connector" | "scheduled-active" | "scheduled-inactive" | "limited"; note: string };
 };
 export type CentralBrainManagerReview = {
   manager: ManagerId;
@@ -88,9 +88,17 @@ export function runAssistantManagers(data: Data, now = new Date()): ManagerCycle
       findings,
       generatedAt,
       firstVerification: firstReview(config.id, config.agents, findings, data, generatedAt),
-      externalResearch: config.external
-        ? { status: "requires-online-connector" as const, note: config.note }
-        : { status: "not-run" as const, note: config.note },
+      externalResearch: !config.external
+        ? { status: "not-run" as const, note: config.note }
+        : config.id === "information"
+          ? (data.autonomyPreferences?.enabled
+            ? { status: "scheduled-active" as const, note: "Opt-in public opportunity discovery is scheduled on the server. Results remain subject to source availability and the two-level verification status shown in the intelligence inbox." }
+            : { status: "scheduled-inactive" as const, note: "Background opportunity discovery is paused. Enable it in Intelligence → Central Brain → Life Intelligence Network." })
+          : config.id === "progress-finance" && data.autonomyPreferences?.enabled && (data.autonomyPreferences.marketSymbols || []).length
+            ? { status: "scheduled-active" as const, note: "The saved market watchlist is included in scheduled educational momentum and historical-volatility reviews. Market observations remain partially verified without an independent second market-data provider." }
+            : config.id === "communication"
+              ? { status: "limited" as const, note: "Local follow-up reminders work. Reading external inboxes needs separately authorised provider APIs and configured inbound webhooks; these are not active in this build." }
+              : { status: "scheduled-inactive" as const, note: "No market symbols are saved for background market monitoring. Local expense, savings and study reviews remain available." },
     } satisfies ManagerReport;
   });
   const centralReviews = reports.map(report => centralReview(report, data, generatedAt));
@@ -117,8 +125,17 @@ export function buildOpeningBrief(data: Data, cycle: ManagerCycle, now = new Dat
   if (medication.length) lines.push(`I found ${medication.length} active medication reminder${medication.length === 1 ? "" : "s"} in your saved schedule. Follow the instructions provided by your prescriber.`);
   if (spent || income) lines.push(`Your recorded finances this month show ₹${spent.toFixed(0)} expenses and ₹${income.toFixed(0)} income.`);
   if (openHabits.length) lines.push(`${openHabits.length} routine or learning habit${openHabits.length === 1 ? " is" : "s are"} still to be checked today.`);
-  const pendingManagers = cycle.reports.filter(report => report.externalResearch.status === "requires-online-connector");
-  if (pendingManagers.length) lines.push("External opportunity, inbox and live market research need their authorised online connectors; I won't invent current findings.");
+  if (data.autonomyPreferences?.enabled) {
+    const recent = (data.autonomyAlerts || []).filter(item => Date.now() - Date.parse(item.createdAt) <= 14 * 86400000).slice(0, 8);
+    const fullyChecked = recent.filter(item => item.managerStatus === "verified" && item.centralStatus === "verified").length;
+    const needsReview = recent.filter(item => item.centralStatus !== "verified").length;
+    if (fullyChecked) lines.push(`My background research inbox contains ${fullyChecked} item(s) that passed both source-review levels. I can brief you on them.`);
+    if (needsReview) lines.push(`${needsReview} background finding(s) still have limitations or incomplete verification; I will explain those before treating them as confirmed.`);
+  }
+  const pausedManagers = cycle.reports.filter(report => report.externalResearch.status === "scheduled-inactive");
+  if (pausedManagers.some(report => report.manager === "information")) lines.push("Background global-opportunity discovery is paused. You can enable it once in my Life Intelligence Network; you do not need to manage individual research agents.");
+  if (pausedManagers.some(report => report.manager === "progress-finance")) lines.push("I can review your locally recorded expenses and savings. Scheduled market watchlist monitoring needs saved ticker symbols and enabled background intelligence.");
+  if (cycle.reports.some(report => report.externalResearch.status === "limited")) lines.push("I can remind you about communication follow-ups, but I cannot read private message inboxes until a supported provider connection and its inbound permissions are configured.");
   lines.push("You can speak naturally. Tell me what has changed, or ask me to look into something.");
   return lines.join("\n\n");
 }
