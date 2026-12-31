@@ -44,6 +44,16 @@ service = '''
 '''
 if "com.lifeos.app.VoiceForegroundService" not in s:
     s = s.replace("</application>", service + "    </application>")
+else:
+    # Keep the service private. It handles onTaskRemoved itself so it can
+    # notify the plugin and stop the recognizer before the service exits.
+    service_pattern = r'<service\b(?=[^>]*android:name="com\.lifeos\.app\.VoiceForegroundService")[^>]*>'
+    match = re.search(service_pattern, s)
+    if match:
+        tag = match.group(0)
+        if 'android:exported=' not in tag:
+            tag = tag[:-1] + ' android:exported="false">'
+        s = s[:match.start()] + tag + s[match.end():]
 queries = '''
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
