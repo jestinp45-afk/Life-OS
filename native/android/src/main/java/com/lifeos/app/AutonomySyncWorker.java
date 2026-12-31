@@ -86,10 +86,10 @@ public class AutonomySyncWorker extends Worker {
                 StringBuilder headlines = new StringBuilder();
                 for (int i = 0; i < unread.length(); i++) {
                     JSONObject item = unread.optJSONObject(i); if (item == null) continue;
-                    String status = item.optString("centralStatus", "unverified");
-                    if ("verified".equals(status)) verified++;
-                    else if ("partially-verified".equals(status)) partial++;
-                    else if ("conflicting".equals(status)) conflicting++;
+                    String centralStatus = item.optString("centralStatus", "unverified");
+                    if ("verified".equals(centralStatus)) verified++;
+                    else if ("partially-verified".equals(centralStatus)) partial++;
+                    else if ("conflicting".equals(centralStatus)) conflicting++;
                     else unverified++;
                     if (i < 3) {
                         if (headlines.length() > 0) headlines.append(" · ");
