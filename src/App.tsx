@@ -25,12 +25,14 @@ import { getWeather, getWeatherForCity } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
-import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance, type PermissionName } from "./nativeRuntime";
+import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance, configureNativeAutonomySync, stopNativeAutonomySync, isNativeAndroid, type PermissionName } from "./nativeRuntime";
 import PermissionCenter from "./PermissionCenter";
 import { runAssistantManagers, buildOpeningBrief, buildManagerReviewSummary, managerDashboard, type ManagerCycle } from "./managers";
 import LifeModules from "./LifeModules";
 import AutonomousManagement from "./AutonomousManagement";
 import SocialMedia from "./SocialMedia";
+import AutonomyCenter from "./AutonomyCenter";
+import { getAutonomyDeviceToken, getAutonomyPreferences, getAutonomyAlerts, saveAutonomyPreferences } from "./autonomyService";
 import { askOnline } from "./agents/online";
 import { hasAuthConfiguration, initAuth, signInWithEmail, signOutAccount, signUpWithEmail, subscribeToAuthChanges, getAuthSession, type AuthSession } from "./auth";
 import { uploadEncryptedCloudBackup, restoreEncryptedCloudBackup } from "./cloudSync";
@@ -70,6 +72,7 @@ export default function App() {
   const [authMessage, setAuthMessage] = useState("");
   const onlineWorkerReady = Boolean(import.meta.env.VITE_AI_WORKER_URL?.trim());
   const onlineActive = authReady && Boolean(authSession) && d.settings.online && onlineWorkerReady;
+  const autonomyServiceActive = authReady && Boolean(authSession) && onlineWorkerReady;
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
@@ -90,6 +93,7 @@ export default function App() {
   const [weatherCity, setWeatherCity] = useState(d.settings.manualWeatherCity || "");
   const [managerCycle, setManagerCycle] = useState<ManagerCycle>(() => runAssistantManagers(d));
   const [openingBrief, setOpeningBrief] = useState("");
+  const [autonomyBootstrapReady, setAutonomyBootstrapReady] = useState(false);
   const [permissionRequest, setPermissionRequest] = useState<{ permission: PermissionName; source: "startup" | "settings" | "voice" | "weather" } | null>(null);
   const [permissionRequestBusy, setPermissionRequestBusy] = useState(false);
   const [listening, setListening] = useState(false);
@@ -187,6 +191,62 @@ export default function App() {
   useEffect(() => {
     scheduleNativeBackgroundMaintenance().catch(error => setToast("Background maintenance could not be scheduled: " + String(error)));
   }, []);
+  // Load only the opt-in research settings and public-source alert inbox on launch.
+  // This lets Home's welcome briefing include background findings without opening Intelligence.
+  useEffect(() => {
+    let cancelled = false;
+    setAutonomyBootstrapReady(false);
+    if (!autonomyServiceActive || !authSession?.access_token) {
+      setAutonomyBootstrapReady(true);
+      return () => { cancelled = true; };
+    }
+    // Give the signed-in user's opt-in public alert inbox a short head start so
+    // the first welcome can include it, without holding the opening screen online.
+    const timeout = window.setTimeout(() => { if (!cancelled) setAutonomyBootstrapReady(true); }, 3500);
+    (async () => {
+      try {
+        const remote = await getAutonomyPreferences(authSession.access_token);
+        if (cancelled) return;
+        setData(current => ({ ...current, autonomyPreferences: remote }));
+        if (remote.enabled) {
+          const alerts = await getAutonomyAlerts(authSession.access_token);
+          if (!cancelled && alerts.length) {
+            setData(current => {
+              const merged = new Map((current.autonomyAlerts || []).map(item => [item.id, item] as const));
+              alerts.forEach(item => merged.set(item.id, item));
+              return { ...current, autonomyAlerts: Array.from(merged.values()).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0,100) };
+            });
+          }
+        }
+      } catch { /* The local assistant remains available while the server is unreachable. */ }
+      finally { window.clearTimeout(timeout); if (!cancelled) setAutonomyBootstrapReady(true); }
+    })();
+    return () => { cancelled = true; window.clearTimeout(timeout); };
+  }, [autonomyServiceActive, authSession?.access_token]);
+
+  // Android background sync receives a short-scope, read-only alert token only.
+  // No local tasks, medication data, family details, journals or account refresh token are uploaded.
+  useEffect(() => {
+    let cancelled = false;
+    const configure = async () => {
+      if (!isNativeAndroid()) return;
+      if (!autonomyServiceActive || !authSession?.access_token || !d.autonomyPreferences?.enabled) {
+        await stopNativeAutonomySync().catch(() => {});
+        return;
+      }
+      const workerUrl = (import.meta.env.VITE_AI_WORKER_URL as string | undefined)?.replace(/\/+$/, "") || "";
+      if (!workerUrl) return;
+      try {
+        const monitorToken = await getAutonomyDeviceToken(authSession.access_token);
+        if (cancelled) return;
+        await configureNativeAutonomySync({ workerUrl, monitorToken });
+      } catch (error) {
+        if (!cancelled) setToast("Background intelligence sync is not ready: " + (error instanceof Error ? error.message : "Check the server and D1 setup."));
+      }
+    };
+    void configure();
+    return () => { cancelled = true; };
+  }, [autonomyServiceActive, authSession?.access_token, d.autonomyPreferences?.enabled]);
   useEffect(() => {
     const online = () => setToast("Network connection restored.");
     const offline = () => setToast("You are offline. Local features and saved data remain available.");
@@ -256,7 +316,14 @@ export default function App() {
     let assistantShare: Array<string> = [];
     try {
       if (onlineActive && authSession) {
-        const result = await askOnline(d, authSession.access_token, msg, { ...options, managerCycle: currentManagerCycle });
+        const autonomousFindings = (d.autonomyAlerts || []).slice(0, 8).map(item => ({
+          manager: item.manager, kind: item.kind, title: item.title, summary: item.summary,
+          source: item.url, publisher: item.publisher, publishedAt: item.publishedAt,
+          updatedAt: item.updatedAt, retrievedAt: item.retrievedAt, centralCheckedAt: item.centralCheckedAt, eventDate: item.eventDate, applicationDeadline: item.applicationDeadline,
+          managerStatus: item.managerStatus, centralStatus: item.centralStatus,
+          limitations: (item.limitations || []).slice(0, 6),
+        }));
+        const result = await askOnline(d, authSession.access_token, msg, { ...options, managerCycle: currentManagerCycle, autonomyAlerts: autonomousFindings });
         reply = result.text;
         suggestions = result.actions;
         assistantShare = messageShare;
@@ -371,6 +438,10 @@ export default function App() {
   const leaveAccount = async () => {
     setAuthBusy(true); setAuthError(""); setAuthMessage("");
     try {
+      if (authSession?.access_token && d.autonomyPreferences?.enabled) {
+        await saveAutonomyPreferences(authSession.access_token, { ...d.autonomyPreferences, enabled: false }).catch(() => {});
+      }
+      await stopNativeAutonomySync().catch(() => {});
       await signOutAccount();
       setAuthSession(null);
       settings({ online: false });
@@ -552,7 +623,7 @@ export default function App() {
 
   // One welcome per app launch after the local vault and account state are ready.
   useEffect(() => {
-    if (!draftRead || !authReady || openingBriefStartedRef.current) return;
+    if (!draftRead || !authReady || !autonomyBootstrapReady || openingBriefStartedRef.current) return;
     openingBriefStartedRef.current = true;
     const cycle = runAssistantManagers(d);
     setManagerCycle(cycle);
@@ -566,7 +637,7 @@ export default function App() {
     } else {
       welcomeSpeechPromiseRef.current = Promise.resolve();
     }
-  }, [draftRead, authReady]);
+  }, [draftRead, authReady, autonomyBootstrapReady]);
 
   // Build a contextual, one-at-a-time permission queue after the welcome is visible.
   // A short in-app explanation precedes Android's runtime prompt; a prior denial is not nagged on every launch.
@@ -785,6 +856,7 @@ export default function App() {
             </div>
             <div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={() => run()}>Run all agents</button></div>
             <Findings findings={d.findings.slice(0, 10)} />
+            <AutonomyCenter d={d} setData={setData} token={autonomyServiceActive && authSession ? authSession.access_token : ""} notify={setToast} />
           </>}
 
           {page === "intelligence" && intelligenceView === "agents" && <>

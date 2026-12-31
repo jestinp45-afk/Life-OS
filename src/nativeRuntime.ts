@@ -20,6 +20,8 @@ type NativeRuntimePlugin = {
   openExactAlarmSettings(): Promise<void>;
   scheduleBackgroundMaintenance(): Promise<{ scheduled: boolean }>;
   getNetworkState(): Promise<{ connected: boolean; type: string }>;
+  configureAutonomySync(options: { workerUrl: string; monitorToken: string }): Promise<{ scheduled: boolean; intervalHours: number; security: string }>;
+  stopAutonomySync(): Promise<void>;
   addListener(eventName: "speechResult" | "speechStart" | "speechError" | "speechReady", listenerFunc: (event: SpeechResult) => void): Promise<PluginListenerHandle>;
 };
 
@@ -152,3 +154,15 @@ export async function getNativeNetworkState(): Promise<{ connected: boolean; typ
 
 export const isNativeAndroid = isAndroid;
 export { permissionError };
+
+
+export async function configureNativeAutonomySync(options: { workerUrl: string; monitorToken: string }): Promise<void> {
+  if (!isAndroid()) return;
+  const result = await NativeRuntime.configureAutonomySync(options);
+  if (!result.scheduled) throw new Error("Android could not schedule the background intelligence inbox.");
+}
+
+export async function stopNativeAutonomySync(): Promise<void> {
+  if (!isAndroid()) return;
+  await NativeRuntime.stopAutonomySync();
+}
