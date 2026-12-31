@@ -4,13 +4,18 @@ import android.Manifest;
 import android.app.AlarmManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -27,6 +32,10 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.ExistingWorkPolicy;
+import androidx.work.BackoffPolicy;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.WorkInfo;
 import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
@@ -55,6 +64,26 @@ public class NativeRuntimePlugin extends Plugin {
     private SpeechRecognizer speechRecognizer;
     private boolean speechRecognitionActive = false;
     private String speechLanguage = "en-IN";
+    private long lastSpeechRmsEventAt = 0L;
+    private BroadcastReceiver voiceSessionReceiver;
+
+    @Override
+    public void load() {
+        super.load();
+        voiceSessionReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                mainHandler.post(() -> {
+                    speechRecognitionActive = false;
+                    stopRecognizerInternal();
+                    notifyListeners("voiceSessionStopped", new JSObject().put("reason", "The Android voice session was ended from its foreground notification or because the app task was removed."));
+                });
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(VoiceForegroundService.ACTION_APP_SESSION_STOPPED);
+            ContextCompat.registerReceiver(getContext(), voiceSessionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        } catch (Exception ignored) { voiceSessionReceiver = null; }
+    }
 
     @PluginMethod
     public void getPermissionStatus(PluginCall call) {
@@ -140,6 +169,26 @@ public class NativeRuntimePlugin extends Plugin {
         result.put("status", info.status);
         result.put("canAskAgain", info.canAskAgain);
         result.put("explanation", info.explanation);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getVoiceAudioCapabilities(PluginCall call) {
+        boolean aec = false;
+        boolean noiseSuppressor = false;
+        boolean agc = false;
+        try { aec = AcousticEchoCanceler.isAvailable(); } catch (Throwable ignored) { }
+        try { noiseSuppressor = NoiseSuppressor.isAvailable(); } catch (Throwable ignored) { }
+        try { agc = AutomaticGainControl.isAvailable(); } catch (Throwable ignored) { }
+        JSObject result = new JSObject();
+        result.put("platform", "android");
+        result.put("recognizerAvailable", SpeechRecognizer.isRecognitionAvailable(getContext()));
+        result.put("echoCancellerAvailable", aec);
+        result.put("noiseSuppressorAvailable", noiseSuppressor);
+        result.put("automaticGainControlAvailable", agc);
+        result.put("captureLevelMeter", SpeechRecognizer.isRecognitionAvailable(getContext()) ? "native-rms" : "unavailable");
+        result.put("processingOwner", SpeechRecognizer.isRecognitionAvailable(getContext()) ? "android-speech-service" : "unavailable");
+        result.put("note", "Android SpeechRecognizer owns its private audio-capture session. Device audio effects are reported as hardware/OS capabilities; Life-OS cannot attach or force them onto that private session. Android speech services may apply their own processing.");
         call.resolve(result);
     }
 
@@ -271,6 +320,8 @@ public class NativeRuntimePlugin extends Plugin {
 
     @PluginMethod
     public void stopVoiceSession(PluginCall call) {
+        speechRecognitionActive = false;
+        mainHandler.post(this::stopRecognizerInternal);
         getContext().stopService(new Intent(getContext(), VoiceForegroundService.class));
         call.resolve();
     }
@@ -304,9 +355,18 @@ public class NativeRuntimePlugin extends Plugin {
         speechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle params) { notifyListeners("speechReady", new JSObject()); }
             @Override public void onBeginningOfSpeech() { notifyListeners("speechStart", new JSObject()); }
-            @Override public void onRmsChanged(float rmsdB) { }
+            @Override public void onRmsChanged(float rmsdB) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastSpeechRmsEventAt < 70L) return;
+                lastSpeechRmsEventAt = now;
+                JSObject payload = new JSObject(); payload.put("rmsDb", rmsdB);
+                notifyListeners("speechRms", payload);
+            }
             @Override public void onBufferReceived(byte[] buffer) { }
-            @Override public void onEndOfSpeech() { }
+            @Override public void onEndOfSpeech() {
+                JSObject payload = new JSObject(); payload.put("rmsDb", -40.0);
+                notifyListeners("speechRms", payload);
+            }
             @Override public void onError(int error) {
                 if (!speechRecognitionActive) return;
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
@@ -382,40 +442,119 @@ public class NativeRuntimePlugin extends Plugin {
 
     @PluginMethod
     public void scheduleBackgroundMaintenance(PluginCall call) {
-        Constraints constraints = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build();
-        PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(BackgroundMaintenanceWorker.class, 15, TimeUnit.MINUTES).setConstraints(constraints).build();
-        WorkManager.getInstance(getContext()).enqueueUniquePeriodicWork("life-os-background-maintenance", ExistingPeriodicWorkPolicy.KEEP, request);
-        call.resolve(new JSObject().put("scheduled", true));
+        // WorkManager persists unique periodic work across normal process death and reboot.
+        // Six-hour health maintenance is deliberately inexact and battery/network constrained.
+        Constraints constraints = new Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true).build();
+        PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
+            BackgroundMaintenanceWorker.class, 6, TimeUnit.HOURS, 1, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
+            .addTag("life-os-background")
+            .build();
+        WorkManager.getInstance(getContext()).enqueueUniquePeriodicWork(
+            "life-os-background-maintenance", ExistingPeriodicWorkPolicy.KEEP, request);
+        call.resolve(new JSObject().put("scheduled", true).put("intervalHours", 6)
+            .put("rebootRecovery", "WorkManager persisted schedule"));
     }
-
 
     @PluginMethod
     public void configureAutonomySync(PluginCall call) {
         String workerUrl = call.getString("workerUrl", "").replaceAll("/+$", "");
         String monitorToken = call.getString("monitorToken", "");
-        if (!workerUrl.startsWith("https://") || monitorToken.length() < 80) {
-            call.reject("A valid HTTPS Worker URL and scoped background monitor token are required."); return;
+        if (!workerUrl.matches("^https://[A-Za-z0-9.-]+(?::443)?$") || monitorToken.length() < 80) {
+            call.reject("A valid HTTPS Worker origin and scoped background monitor token are required."); return;
         }
         try {
             org.json.JSONObject config = new org.json.JSONObject();
             config.put("workerUrl", workerUrl); config.put("monitorToken", monitorToken);
             String encrypted = AutonomySyncCrypto.encrypt(config.toString());
             getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE)
-                .edit().putString("encrypted_config", encrypted).apply();
+                .edit().putString("encrypted_config", encrypted).putString("last_sync_status", "scheduled").apply();
             Constraints constraints = new Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .setRequiresBatteryNotLow(true).build();
-            PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(AutonomySyncWorker.class, 6, TimeUnit.HOURS)
-                .setConstraints(constraints).build();
-            WorkManager.getInstance(getContext()).enqueueUniquePeriodicWork("life-os-autonomy-alert-sync", ExistingPeriodicWorkPolicy.REPLACE, request);
-            call.resolve(new JSObject().put("scheduled", true).put("intervalHours", 6).put("security", "Android Keystore encrypted, read-only alerts token"));
+            PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
+                AutonomySyncWorker.class, 6, TimeUnit.HOURS, 1, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
+                .addTag("life-os-background")
+                .addTag("life-os-autonomy")
+                .build();
+            // UPDATE changes the token/configuration without resetting the existing periodic schedule.
+            WorkManager.getInstance(getContext()).enqueueUniquePeriodicWork(
+                "life-os-autonomy-alert-sync", ExistingPeriodicWorkPolicy.UPDATE, request);
+            call.resolve(new JSObject().put("scheduled", true).put("intervalHours", 6)
+                .put("networkRequired", true).put("batteryNotLowRequired", true)
+                .put("security", "Android Keystore encrypted, read-only alerts token"));
         } catch (Exception error) { call.reject("Could not securely configure background intelligence sync.", error); }
     }
 
     @PluginMethod
+    public void runAutonomySyncNow(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE);
+        if (prefs.getString("encrypted_config", null) == null) {
+            call.reject("Background intelligence is not configured. Enable it while signed in first."); return;
+        }
+        Constraints constraints = new Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true).build();
+        OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(AutonomySyncWorker.class)
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
+            .addTag("life-os-background")
+            .addTag("life-os-autonomy-manual")
+            .build();
+        WorkManager.getInstance(getContext()).enqueueUniqueWork(
+            "life-os-autonomy-alert-sync-manual", ExistingWorkPolicy.KEEP, request);
+        call.resolve(new JSObject().put("scheduled", true).put("mode", "network-and-battery-constrained"));
+    }
+
+    @PluginMethod
+    public void getBackgroundWorkStatus(PluginCall call) {
+        call.setKeepAlive(true);
+        new Thread(() -> {
+            try {
+                WorkManager manager = WorkManager.getInstance(getContext());
+                List<WorkInfo> maintenance = manager.getWorkInfosForUniqueWork("life-os-background-maintenance").get(6, TimeUnit.SECONDS);
+                List<WorkInfo> autonomy = manager.getWorkInfosForUniqueWork("life-os-autonomy-alert-sync").get(6, TimeUnit.SECONDS);
+                List<WorkInfo> manual = manager.getWorkInfosForUniqueWork("life-os-autonomy-alert-sync-manual").get(6, TimeUnit.SECONDS);
+                SharedPreferences prefs = getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE);
+                JSObject result = new JSObject();
+                result.put("maintenanceState", latestState(maintenance));
+                result.put("autonomyState", latestState(autonomy));
+                result.put("manualState", latestState(manual));
+                result.put("lastSyncStatus", prefs.getString("last_sync_status", "not_run"));
+                result.put("lastSyncMessage", prefs.getString("last_sync_message", ""));
+                result.put("lastAttemptAt", prefs.getLong("last_attempt_ms", 0));
+                result.put("lastSuccessAt", prefs.getLong("last_success_ms", 0));
+                result.put("lastAlertCount", prefs.getInt("last_alert_count", 0));
+                result.put("lastHttpStatus", prefs.getInt("last_http_status", -1));
+                result.put("configured", prefs.getString("encrypted_config", null) != null);
+                result.put("executionModel", "WorkManager periodic work; Android may defer execution for Doze and battery constraints.");
+                call.setKeepAlive(false);
+                call.resolve(result);
+            } catch (Exception error) {
+                call.setKeepAlive(false);
+                call.reject("Could not read Android background-work status.", error);
+            }
+        }, "life-os-work-status").start();
+    }
+
+    private String latestState(List<WorkInfo> infos) {
+        if (infos == null || infos.isEmpty()) return "not_scheduled";
+        return infos.get(0).getState().name().toLowerCase(java.util.Locale.US);
+    }
+
+    @PluginMethod
     public void stopAutonomySync(PluginCall call) {
-        WorkManager.getInstance(getContext()).cancelUniqueWork("life-os-autonomy-alert-sync");
-        getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE).edit().clear().apply();
+        WorkManager manager = WorkManager.getInstance(getContext());
+        manager.cancelUniqueWork("life-os-autonomy-alert-sync");
+        manager.cancelUniqueWork("life-os-autonomy-alert-sync-manual");
+        getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE).edit()
+            .remove("encrypted_config").remove("cursor_at").remove("cursor_id").remove("cursor")
+            .putString("last_sync_status", "stopped").putString("last_sync_message", "Monitoring was paused by the user.").apply();
         call.resolve();
     }
 
@@ -437,6 +576,10 @@ public class NativeRuntimePlugin extends Plugin {
     @Override protected void handleOnDestroy() {
         speechRecognitionActive = false;
         stopRecognizerInternal();
+        if (voiceSessionReceiver != null) {
+            try { getContext().unregisterReceiver(voiceSessionReceiver); } catch (Exception ignored) { }
+            voiceSessionReceiver = null;
+        }
         mainHandler.removeCallbacksAndMessages(null);
         super.handleOnDestroy();
     }
