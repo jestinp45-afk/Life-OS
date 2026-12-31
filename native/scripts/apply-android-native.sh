@@ -11,7 +11,7 @@ SOURCE="$ROOT/native/android/src/main/java/com/lifeos/app"
 
 [[ -d "$ANDROID" ]] || { echo "Android project is missing. Run npx cap add android first." >&2; exit 1; }
 [[ -f "$MANIFEST" && -f "$GRADLE" && -f "$ACTIVITY" ]] || { echo "Capacitor Android project is incomplete." >&2; exit 1; }
-for file in NativeRuntimePlugin.java VoiceForegroundService.java BackgroundMaintenanceWorker.java; do
+for file in NativeRuntimePlugin.java VoiceForegroundService.java BackgroundMaintenanceWorker.java AutonomySyncCrypto.java AutonomySyncWorker.java; do
   [[ -f "$SOURCE/$file" ]] || { echo "Missing native source: $SOURCE/$file" >&2; exit 1; }
 done
 mkdir -p "$PKG"
