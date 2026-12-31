@@ -1,8 +1,10 @@
 import { AGENTS } from "../data";
 import { runAll } from "../agents/engine";
-import type { Data, AgentId, Finding } from "../types";
+import type { Data, AgentId, Finding, Group, Run } from "../types";
+import { MANAGER_REGISTRY, type ManagerId, type ManagerProfile } from "./registry";
 
-export type ManagerId = "daily-life" | "information" | "communication" | "progress-finance";
+export { MANAGER_REGISTRY, getManagerForAgent, getManagerProfile, managerCoverage } from "./registry";
+export type { ManagerId, ManagerProfile } from "./registry";
 export type VerificationStatus = "verified" | "partially-verified" | "conflicting" | "unverified";
 export type ManagerFinding = Finding & { sourceKind: "local-record"; sourceLabel: string; checkedAt: string };
 export type ManagerReport = {
@@ -25,83 +27,144 @@ export type CentralBrainManagerReview = {
 };
 export type ManagerCycle = { reports: ManagerReport[]; centralReviews: CentralBrainManagerReview[]; generatedAt: string };
 
-const CONFIG: Array<{ id: ManagerId; title: string; agents: AgentId[]; external: boolean; note: string }> = [
-  { id: "daily-life", title: "Daily Life Manager", agents: ["routine", "medication", "relationships", "study", "health", "diet", "sleep", "wellness", "skincare", "activity", "spiritual"], external: false, note: "Reviews local events, family reminders, medication schedules, college responsibilities, wellbeing and daily routines." },
-  { id: "information", title: "Information Manager", agents: ["career", "market", "documents", "privacy"], external: true, note: "Live global opportunities and current research require the configured online research connector; no external discovery is claimed in this local phase." },
-  { id: "communication", title: "Communication Manager", agents: ["relationships", "digital", "privacy"], external: true, note: "Reviews local follow-up reminders. Reading message inboxes requires separately authorised provider integrations." },
-  { id: "progress-finance", title: "Progress & Finance Manager", agents: ["study", "career", "finance", "market", "digital", "health", "diet", "sleep", "wellness", "skincare", "activity", "spiritual"], external: true, note: "Reviews local study, learning, wellbeing, expense, savings and watchlist records. Live stock prices require an external market-data source." },
-];
-
 function equalFinding(a: Finding, b: Finding): boolean {
-  return a.id === b.id && a.agentId === b.agentId && a.title === b.title && a.detail === b.detail && a.priority === b.priority;
+  return a.id === b.id && a.agentId === b.agentId && a.title === b.title && a.detail === b.detail && a.priority === b.priority && a.createdAt === b.createdAt;
 }
 
-function firstReview(manager: ManagerId, configuredAgents: AgentId[], rows: Finding[], data: Data, checkedAt: string) {
-  if (!rows.length) return { status: "unverified" as const, method: "Manager review against encrypted local records.", checkedAt, reasons: ["No finding was generated during this check; there is no claim to verify."] };
-  const fresh = runAll(data, configuredAgents).flatMap(run => run.findings);
+function indexRuns(runs: Run[]) {
+  const result = new Map<AgentId, Finding[]>();
+  for (const run of runs) result.set(run.agentId, run.findings);
+  return result;
+}
+
+function reviewManagerOutput(manager: ManagerProfile, rows: ManagerFinding[], checkedAt: string) {
+  const assigned = new Set(manager.agentIds);
   const reasons: string[] = [];
-  const inScope = rows.every(row => configuredAgents.includes(row.agentId));
-  const matched = rows.every(row => fresh.some(current => equalFinding(row, current)));
-  if (!inScope) reasons.push("A finding was returned by a specialist outside this manager's assigned scope.");
-  if (!matched) reasons.push("At least one finding did not match the current local record calculation.");
+  const withinScope = rows.every(row => assigned.has(row.agentId));
+  const provenance = rows.every(row => row.sourceKind === "local-record" && row.sourceLabel === "Life-OS encrypted local records" && row.checkedAt === checkedAt);
+  const shaped = rows.every(row => typeof row.id === "string" && !!row.title && !!row.detail && !!row.createdAt);
+  if (!withinScope) reasons.push("A finding was returned by a specialist outside this manager's primary ownership scope.");
+  if (!provenance) reasons.push("A finding is missing the expected local-record provenance metadata.");
+  if (!shaped) reasons.push("At least one finding is missing a required identifier, title, detail or timestamp.");
+  if (!rows.length) reasons.push("No finding was generated during this check; there is nothing to verify.");
   return {
-    status: inScope && matched ? "verified" as const : "conflicting" as const,
-    method: "Manager independently recalculated findings against the encrypted local records.",
+    status: rows.length && withinScope && provenance && shaped ? "verified" as const : rows.length ? "conflicting" as const : "unverified" as const,
+    method: "Manager checked primary agent ownership, required fields and local-record provenance. The Central Brain performs a separate deterministic replay.",
     checkedAt,
     reasons,
   };
 }
 
-function centralReview(report: ManagerReport, data: Data, now: string): CentralBrainManagerReview {
-  if (!report.findings.length) return { manager: report.manager, status: "unverified", method: "Central Brain independent local-record review.", reviewedAt: now, reasons: ["No manager finding was available for independent rechecking."], findingsChecked: 0 };
-  // Deliberately rerun the specialists independently; do not reuse the manager's conclusion.
-  const independentlyCalculated = runAll(data, report.specialistIds).flatMap(run => run.findings);
-  const idsMatch = report.findings.every(item => independentlyCalculated.some(current => equalFinding(item, current))) && independentlyCalculated.length === report.findings.length;
-  const sourcesLocal = report.findings.every(item => item.sourceKind === "local-record" && item.sourceLabel === "Life-OS encrypted local records");
+function centralReview(report: ManagerReport, independent: Map<AgentId, Finding[]>, now: string): CentralBrainManagerReview {
+  const recalculated = report.specialistIds.flatMap(agentId => independent.get(agentId) || []);
+  const match = report.findings.length === recalculated.length && report.findings.every(item => recalculated.some(current => equalFinding(item, current)));
   const reasons: string[] = [];
-  if (!idsMatch) reasons.push("The Central Brain's independent recalculation did not match the manager report.");
-  if (!sourcesLocal) reasons.push("At least one finding has an unrecognised or missing source provenance.");
+  if (!report.findings.length) reasons.push("No manager finding was available for the Central Brain replay.");
+  if (!match) reasons.push("The Central Brain's independent specialist replay did not exactly match the manager's findings.");
+  const provenance = report.findings.every(item => item.sourceKind === "local-record" && item.sourceLabel === "Life-OS encrypted local records");
+  if (!provenance) reasons.push("At least one finding has an unrecognised source provenance.");
   return {
     manager: report.manager,
-    status: idsMatch && sourcesLocal ? "verified" : reasons.length ? "partially-verified" : "unverified",
-    method: "Central Brain reran the assigned specialists and compared their results against the manager's source records.",
+    status: report.findings.length && match && provenance ? "verified" : report.findings.length ? "conflicting" : "unverified",
+    method: "Central Brain independently reran the assigned deterministic specialists and compared every finding, including identifiers, content and timestamps.",
     reviewedAt: now,
     reasons,
     findingsChecked: report.findings.length,
   };
 }
 
-export function runAssistantManagers(data: Data, now = new Date()): ManagerCycle {
+function researchState(manager: ManagerProfile, data: Data): ManagerReport["externalResearch"] {
+  const enabled = data.autonomyPreferences?.enabled === true;
+  if (manager.researchMode === "local-only") return { status: "not-run", note: "This manager reviews local records only. It does not claim external research." };
+  if (manager.researchMode === "scheduled") {
+    if (manager.id === "market-intelligence") {
+      const symbols = data.autonomyPreferences?.marketSymbols || [];
+      if (enabled && symbols.length) return { status: "scheduled-active", note: "The opt-in server monitor can review saved symbols. Quotes still depend on the configured market-data provider and are never invented when unavailable." };
+      return { status: "scheduled-inactive", note: enabled ? "Background market monitoring is enabled, but no watchlist symbols are saved." : "Background market monitoring is paused. Enable it and save symbols before expecting scheduled checks." };
+    }
+    return enabled
+      ? { status: "scheduled-active", note: "The opt-in server research schedule is enabled. Individual results still require current source retrieval and independent verification." }
+      : { status: "scheduled-inactive", note: "Scheduled research is paused. No background scan is claimed while the preference is disabled." };
+  }
+  return data.settings.online
+    ? { status: "limited", note: "External research is available on demand through the configured authenticated gateway; this manager does not run a continuous external scan." }
+    : { status: "requires-online-connector", note: "On-demand external research requires the authenticated AI gateway and the relevant source connection." };
+}
+
+
+function scopeManagerData(data: Data, groups: Group[]): Data {
+  const has = (group: Group) => groups.includes(group);
+  const goals = data.goals.filter(goal =>
+    (has("study") && goal.area === "Study") ||
+    ((has("study") || has("personal")) && goal.area === "Career") ||
+    (has("money") && goal.area === "Finance") ||
+    (has("health") && goal.area === "Health") ||
+    (has("personal") && ["Personal", "Relationships", "Digital", "Spiritual"].includes(goal.area))
+  );
+  return {
+    ...data,
+    tasks: has("tasks") ? data.tasks : [],
+    habits: has("tasks") ? data.habits : [],
+    study: has("study") ? data.study : [],
+    goals,
+    checkins: has("health") ? data.checkins : [],
+    medications: has("health") ? data.medications : [],
+    meals: has("health") ? data.meals : [],
+    activityLogs: has("health") ? data.activityLogs : [],
+    sleepLogs: has("health") ? data.sleepLogs : [],
+    hydration: has("health") ? data.hydration : [],
+    journal: has("health") ? data.journal.filter(row => row.category === "skincare") : [],
+    prayers: [],
+    memory: [],
+    chats: [],
+    feedback: [],
+    expenses: has("money") ? data.expenses : [],
+    income: has("money") ? data.income : [],
+    budgets: has("money") ? data.budgets : [],
+    watchlist: has("money") ? data.watchlist : [],
+    bibleReadings: has("personal") ? data.bibleReadings : [],
+    documents: has("documents") ? data.documents : [],
+  };
+}
+
+/**
+ * Manager workforce cycle. Specialist rules are evaluated once for manager reports and once
+ * independently for Central Brain verification. This replaces the previous per-manager
+ * repeated full recalculation and keeps request-time work to two passes over only selected agents.
+ */
+export function runAssistantManagers(data: Data, now = new Date(), selectedAgentIds?: AgentId[], permittedGroups?: Group[]): ManagerCycle {
   const generatedAt = now.toISOString();
-  const reports = CONFIG.map(config => {
-    const findings = runAll(data, config.agents).flatMap(run => run.findings).map(row => ({
+  const replayTime = new Date(generatedAt);
+  const selected = selectedAgentIds ? new Set(selectedAgentIds) : null;
+  const managerAgents = new Map(MANAGER_REGISTRY.map(manager => [
+    manager.id, manager.agentIds.filter(agentId => !selected || selected.has(agentId)),
+  ]));
+  const activeAgentIds = [...managerAgents.values()].flat();
+  const managerInput = permittedGroups ? scopeManagerData(data, permittedGroups) : data;
+  // Only run specialists selected by this request. The dashboard can call this without a
+  // filter when it needs a complete workforce refresh.
+  const firstPass = indexRuns(runAll(managerInput, activeAgentIds, replayTime));
+  const independentPass = indexRuns(runAll(managerInput, activeAgentIds, replayTime));
+  const reports: ManagerReport[] = MANAGER_REGISTRY.map(manager => {
+    const specialistIds = managerAgents.get(manager.id) || [];
+    const findings = specialistIds.flatMap(agentId => firstPass.get(agentId) || []).map(row => ({
       ...row,
       sourceKind: "local-record" as const,
       sourceLabel: "Life-OS encrypted local records",
       checkedAt: generatedAt,
     }));
     return {
-      id: `${config.id}:${generatedAt}`,
-      manager: config.id,
-      title: config.title,
-      specialistIds: config.agents,
+      id: `${manager.id}:${generatedAt}`,
+      manager: manager.id,
+      title: manager.title,
+      specialistIds,
       findings,
       generatedAt,
-      firstVerification: firstReview(config.id, config.agents, findings, data, generatedAt),
-      externalResearch: !config.external
-        ? { status: "not-run" as const, note: config.note }
-        : config.id === "information"
-          ? (data.autonomyPreferences?.enabled
-            ? { status: "scheduled-active" as const, note: "Opt-in public opportunity discovery is scheduled on the server. Results remain subject to source availability and the two-level verification status shown in the intelligence inbox." }
-            : { status: "scheduled-inactive" as const, note: "Background opportunity discovery is paused. Enable it in Intelligence → Central Brain → Life Intelligence Network." })
-          : config.id === "progress-finance" && data.autonomyPreferences?.enabled && (data.autonomyPreferences.marketSymbols || []).length
-            ? { status: "scheduled-active" as const, note: "The saved market watchlist is included in scheduled educational momentum and historical-volatility reviews. Market observations remain partially verified without an independent second market-data provider." }
-            : config.id === "communication"
-              ? { status: "limited" as const, note: "Local follow-up reminders work. Reading external inboxes needs separately authorised provider APIs and configured inbound webhooks; these are not active in this build." }
-              : { status: "scheduled-inactive" as const, note: "No market symbols are saved for background market monitoring. Local expense, savings and study reviews remain available." },
-    } satisfies ManagerReport;
+      firstVerification: reviewManagerOutput(manager, findings, generatedAt),
+      externalResearch: researchState(manager, data),
+    };
   });
-  const centralReviews = reports.map(report => centralReview(report, data, generatedAt));
+  const centralReviews = reports.map(report => centralReview(report, independentPass, generatedAt));
   return { reports, centralReviews, generatedAt };
 }
 
@@ -112,31 +175,22 @@ export function buildOpeningBrief(data: Data, cycle: ManagerCycle, now = new Dat
   const due = data.tasks.filter(task => !task.done && task.due <= week).sort((a, b) => a.due.localeCompare(b.due) || a.time.localeCompare(b.time));
   const overdue = due.filter(task => task.due < day);
   const dueToday = due.filter(task => task.due === day);
-  const medication = data.medications.filter(item => item.active !== false);
-  const incompleteStudy = data.study.filter(item => !item.done && item.due && item.due <= week);
-  const month = day.slice(0, 7);
-  const spent = data.expenses.filter(item => String(item.date || "").startsWith(month)).reduce((sum, item) => sum + Math.max(0, Number(item.amount) || 0), 0);
-  const income = data.income.filter(item => String(item.date || "").startsWith(month)).reduce((sum, item) => sum + Math.max(0, Number(item.amount) || 0), 0);
-  const openHabits = data.habits.filter(item => item.doneOn !== day);
-  const lines = [`Welcome back${data.settings.name ? `, ${data.settings.name}` : ""}. I'm Life-OS, and I've started reviewing your day.`];
+  const studyItems = data.study.filter(item => !item.done && item.due && item.due <= week);
+  const lines = [`Welcome back${data.settings.name ? `, ${data.settings.name}` : ""}. I'm your Life-OS companion.`];
   if (overdue.length) lines.push(`${overdue.length} commitment${overdue.length === 1 ? " is" : "s are"} overdue: ${overdue.slice(0, 3).map(item => item.title).join(", ")}.`);
-  if (dueToday.length) lines.push(`Today you have ${dueToday.length} upcoming commitment${dueToday.length === 1 ? "" : "s"}: ${dueToday.slice(0, 3).map(item => `${item.title}${item.time ? ` at ${item.time}` : ""}`).join(", ")}.`);
-  if (incompleteStudy.length) lines.push(`${incompleteStudy.length} study or college item${incompleteStudy.length === 1 ? "" : "s"} need attention this week.`);
-  if (medication.length) lines.push(`I found ${medication.length} active medication reminder${medication.length === 1 ? "" : "s"} in your saved schedule. Follow the instructions provided by your prescriber.`);
-  if (spent || income) lines.push(`Your recorded finances this month show ₹${spent.toFixed(0)} expenses and ₹${income.toFixed(0)} income.`);
-  if (openHabits.length) lines.push(`${openHabits.length} routine or learning habit${openHabits.length === 1 ? " is" : "s are"} still to be checked today.`);
+  if (dueToday.length) lines.push(`You have ${dueToday.length} commitment${dueToday.length === 1 ? "" : "s"} today: ${dueToday.slice(0, 3).map(item => `${item.title}${item.time ? ` at ${item.time}` : ""}`).join(", ")}.`);
+  if (studyItems.length) lines.push(`${studyItems.length} study or college item${studyItems.length === 1 ? " needs" : "s need"} attention this week.`);
   if (data.autonomyPreferences?.enabled) {
     const recent = (data.autonomyAlerts || []).filter(item => Date.now() - Date.parse(item.createdAt) <= 14 * 86400000).slice(0, 8);
-    const fullyChecked = recent.filter(item => item.managerStatus === "verified" && item.centralStatus === "verified").length;
-    const needsReview = recent.filter(item => item.centralStatus !== "verified").length;
-    if (fullyChecked) lines.push(`My background research inbox contains ${fullyChecked} item(s) that passed both source-review levels. I can brief you on them.`);
-    if (needsReview) lines.push(`${needsReview} background finding(s) still have limitations or incomplete verification; I will explain those before treating them as confirmed.`);
+    const checked = recent.filter(item => item.managerStatus === "verified" && item.centralStatus === "verified").length;
+    const review = recent.length - checked;
+    if (checked) lines.push(`${checked} background finding(s) passed both review levels.`);
+    if (review) lines.push(`${review} finding(s) still have limitations or incomplete verification.`);
   }
-  const pausedManagers = cycle.reports.filter(report => report.externalResearch.status === "scheduled-inactive");
-  if (pausedManagers.some(report => report.manager === "information")) lines.push("Background global-opportunity discovery is paused. You can enable it once in my Life Intelligence Network; you do not need to manage individual research agents.");
-  if (pausedManagers.some(report => report.manager === "progress-finance")) lines.push("I can review your locally recorded expenses and savings. Scheduled market watchlist monitoring needs saved ticker symbols and enabled background intelligence.");
-  if (cycle.reports.some(report => report.externalResearch.status === "limited")) lines.push("I can remind you about communication follow-ups, but I cannot read private message inboxes until a supported provider connection and its inbound permissions are configured.");
-  lines.push("You can speak naturally. Tell me what has changed, or ask me to look into something.");
+  const paused = cycle.reports.filter(report => report.externalResearch.status === "scheduled-inactive");
+  if (paused.some(report => report.manager === "career")) lines.push("Global opportunity discovery is paused; no current programme scan is claimed.");
+  if (paused.some(report => report.manager === "market-intelligence")) lines.push("Market monitoring is paused or has no saved symbols.");
+  lines.push("You can speak naturally or type a request whenever you're ready.");
   return lines.join("\n\n");
 }
 
@@ -145,28 +199,20 @@ export function managerDashboard(cycle: ManagerCycle) {
     id: report.manager,
     title: report.title,
     specialists: report.specialistIds.map(id => AGENTS.find(agent => agent.id === id)?.name || id),
+    specialistIds: report.specialistIds,
     findings: report.findings.length,
     firstStatus: report.firstVerification.status,
     centralStatus: cycle.centralReviews.find(review => review.manager === report.manager)?.status || "unverified",
     note: report.externalResearch.note,
+    externalStatus: report.externalResearch.status,
   }));
 }
 
 export function buildManagerReviewSummary(cycle: ManagerCycle): string {
-  const names: Record<ManagerId, string> = {
-    "daily-life": "Daily Life Manager",
-    information: "Information Manager",
-    communication: "Communication Manager",
-    "progress-finance": "Progress & Finance Manager",
-  };
   const lines = cycle.reports.map(report => {
     const central = cycle.centralReviews.find(review => review.manager === report.manager);
-    const findingText = report.findings.length
-      ? `${report.findings.length} local finding(s)`
-      : "no local finding to verify";
-    return `• ${names[report.manager]}: ${findingText}; first review ${report.firstVerification.status}; Central Brain review ${central?.status || "unverified"}. ${report.externalResearch.note}`;
+    const findingText = report.findings.length ? `${report.findings.length} local finding(s)` : "no local finding to verify";
+    return `• ${report.title}: ${findingText}; manager check ${report.firstVerification.status}; Central Brain replay ${central?.status || "unverified"}. ${report.externalResearch.note}`;
   });
-  return `Assistant Manager review (local records)
-
-${lines.join("\n")}`;
+  return `Manager network review (local records)\n\n${lines.join("\n")}`;
 }
