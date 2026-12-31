@@ -77,7 +77,7 @@ export function syncReminders(data: Data): Promise<string> {
       await LocalNotifications.createChannel({ id: "life_os_reminders", name: "Life-OS reminders", description: "Task, medication and scheduled personal assistant reminders.", importance: 5, visibility: 1, vibration: true, sound: "default" });
       const desired = buildReminders(data);
       const pending = await LocalNotifications.getPending();
-      const managed = pending.notifications.filter(item => item.channelId === "life_os_reminders" || item.extra?.lifeOs === "true");
+      const managed = pending.notifications.filter(item => item.extra?.lifeOs === "true");
       const desiredIds = new Set(desired.map(item => item.id));
       if (desired.length) await LocalNotifications.schedule({ notifications: desired });
       const obsolete = managed.filter(item => !desiredIds.has(item.id));
