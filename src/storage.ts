@@ -5,6 +5,7 @@ import { initial } from "./data";
 import { today } from "./dates";
 import { deriveKey, newSalt, openBox, seal, type Box } from "./crypto";
 import type { Data } from "./types";
+import { sanitiseBrainRunHistory } from "./brain/trace";
 
 const KEY = "life-os-data-v1";
 const VAULT = "life-os-vault-v1";
@@ -15,9 +16,68 @@ export function normalize(raw: any): Data {
   const old = raw?.settings || {};
   d.settings.profile = { ...initial.settings.profile, ...old.profile };
   d.settings.share = { ...initial.settings.share, ...old.share };
-  d.settings.voiceAutoStart = old.voiceAutoStart !== false;
+  d.settings.voiceAutoStart = old.voiceAutoStart === true;
   d.settings.voiceAutoWelcome = old.voiceAutoWelcome !== false;
   d.settings.manualWeatherCity = typeof old.manualWeatherCity === "string" ? old.manualWeatherCity.slice(0, 100) : "";
+  d.settings.voiceGender = ["system", "male", "female"].includes(old.voiceGender) ? old.voiceGender : "system";
+  d.settings.voiceInputLanguage = typeof old.voiceInputLanguage === "string" ? old.voiceInputLanguage : "auto";
+  d.settings.voiceOutputLanguage = typeof old.voiceOutputLanguage === "string" ? old.voiceOutputLanguage : "en";
+  d.settings.voicePitch = Number.isFinite(Number(old.voicePitch)) ? Math.min(2, Math.max(0, Number(old.voicePitch))) : 1;
+  d.settings.voiceVolume = Number.isFinite(Number(old.voiceVolume)) ? Math.min(1, Math.max(0, Number(old.voiceVolume))) : 1;
+  d.settings.voiceSilenceMs = Number.isFinite(Number(old.voiceSilenceMs)) ? Math.min(2200, Math.max(600, Math.round(Number(old.voiceSilenceMs)))) : 1050;
+  d.settings.voiceContinueWhenBackground = old.voiceContinueWhenBackground === true;
+  d.settings.saveVoiceTranscripts = old.saveVoiceTranscripts !== false;
+  d.settings.voiceProfiles = old.voiceProfiles && typeof old.voiceProfiles === "object" ? old.voiceProfiles : {};
+  d.settings.reduceMotion = old.reduceMotion === true;
+  d.conversations = Array.isArray(d.conversations) ? d.conversations.filter((x: any) => x && typeof x.id === "string").map((item: any) => {
+    const createdAt = typeof item.createdAt === "string" && !Number.isNaN(Date.parse(item.createdAt)) ? item.createdAt : new Date().toISOString();
+    const updatedAt = typeof item.updatedAt === "string" && !Number.isNaN(Date.parse(item.updatedAt)) ? item.updatedAt : createdAt;
+    return { id: item.id.slice(0, 120), title: String(item.title || "Saved conversation").trim().slice(0, 56) || "Saved conversation", createdAt, updatedAt };
+  }) : [];
+  d.savedOpportunityIds = Array.isArray(d.savedOpportunityIds) ? d.savedOpportunityIds.filter((x: any) => typeof x === "string").slice(0, 500) : [];
+  const reminderRows = Array.isArray(d.opportunityReminders) ? d.opportunityReminders : [];
+  const seenOpportunityReminders = new Set<string>();
+  d.opportunityReminders = reminderRows.filter((item: any) => {
+    if (!item || typeof item !== "object" || typeof item.opportunityId !== "string" || !item.opportunityId || seenOpportunityReminders.has(item.opportunityId)) return false;
+    if (typeof item.reminderAt !== "string" || !Number.isFinite(Date.parse(item.reminderAt)) || !Number.isFinite(Number(item.notificationId))) return false;
+    seenOpportunityReminders.add(item.opportunityId);
+    return true;
+  }).slice(0, 500).map((item: any) => ({
+    id: String(item.id || `opportunity:${item.opportunityId}`).slice(0, 160),
+    opportunityId: item.opportunityId.slice(0, 500),
+    title: String(item.title || "Saved opportunity").slice(0, 220),
+    deadline: String(item.deadline || "").slice(0, 40),
+    reminderAt: item.reminderAt,
+    notificationId: Math.max(1, Math.floor(Number(item.notificationId))),
+  }));
+  d.brainRuns = sanitiseBrainRunHistory(d.brainRuns, 100);
+  // Migrate the existing single-thread chat history into one resumable session.
+  const unassignedChats = (Array.isArray(d.chats) ? d.chats : []).filter((message: any) => !message.conversationId);
+  if (unassignedChats.length) {
+    const legacyId = "legacy-conversation";
+    d.chats = d.chats.map((message: any) => message.conversationId ? message : { ...message, conversationId: legacyId });
+    if (!d.conversations.some((conversation: any) => conversation.id === legacyId)) {
+      const firstUser = unassignedChats.find((message: any) => message.role === "user");
+      const title = String(firstUser?.content || "Previous conversation").trim().slice(0, 56) || "Previous conversation";
+      const stamp = new Date().toISOString();
+      d.conversations.unshift({ id: legacyId, title, createdAt: stamp, updatedAt: stamp });
+    }
+  }
+  if (d.settings.activeConversationId && !d.conversations.some((conversation: any) => conversation.id === d.settings.activeConversationId)) {
+    d.settings.activeConversationId = d.conversations[0]?.id;
+  }
+  // Rebuild missing session metadata for backups that already contain conversation IDs.
+  const knownConversationIds = new Set(d.conversations.map((conversation: any) => conversation.id));
+  const messageConversationIds = Array.from(new Set((d.chats || []).map((message: any) => message.conversationId).filter((id: any) => typeof id === "string")));
+  for (const id of messageConversationIds) {
+    if (knownConversationIds.has(id)) continue;
+    const messages = d.chats.filter((message: any) => message.conversationId === id);
+    const firstUser = messages.find((message: any) => message.role === "user");
+    const createdAt = messages.find((message: any) => typeof message.createdAt === "string")?.createdAt || new Date().toISOString();
+    const lastMessage = messages[messages.length - 1];
+    d.conversations.push({ id, title: String(firstUser?.content || "Saved conversation").trim().slice(0, 56), createdAt, updatedAt: lastMessage?.createdAt || createdAt });
+  }
+  if (!d.settings.activeConversationId && d.conversations.length) d.settings.activeConversationId = d.conversations[0].id;
   if (old.shareSensitive && !old.share) d.settings.share = { ...d.settings.share, tasks: true, study: true, health: true, money: true };
   delete d.settings.shareSensitive;
   // Preserve the user's encrypted online-mode preference. App-level auth

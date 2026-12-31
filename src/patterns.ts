@@ -81,3 +81,19 @@ export function buildPatterns(d: Data): Pattern[] {
   if (read) add("personal", "Bible reading", `Logged on ${read} of the last 14 days.`);
   return out;
 }
+
+
+/** Build patterns only from categories explicitly allowed for the current request. */
+export function buildPatternsForGroups(d: Data, groups: Group[]): Pattern[] {
+  const allowed = new Set(groups);
+  return buildPatterns({
+    ...d,
+    tasks: allowed.has("tasks") ? d.tasks : [],
+    habits: allowed.has("tasks") ? d.habits : [],
+    study: allowed.has("study") ? d.study : [],
+    checkins: allowed.has("health") ? d.checkins : [],
+    medications: allowed.has("health") ? d.medications : [],
+    expenses: allowed.has("money") ? d.expenses : [],
+    bibleReadings: allowed.has("personal") ? d.bibleReadings : [],
+  });
+}

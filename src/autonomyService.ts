@@ -21,7 +21,9 @@ export async function runAutonomyNow(token:string):Promise<{scanned:number;newFi
   return autonomyApi(token,"/api/autonomy/run-now",{});
 }
 export async function getAutonomyAlerts(token:string,since?:string):Promise<AutonomyAlert[]>{
-  const query=since?`?since=${encodeURIComponent(since)}`:"";
+  const params=new URLSearchParams({limit:"40"});
+  if(since)params.set("since",since);
+  const query=`?${params.toString()}`;
   const result=await autonomyApi<{alerts:AutonomyAlert[]}>(token,`/api/autonomy/briefing${query}`);
   return result.alerts||[];
 }

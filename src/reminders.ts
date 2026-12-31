@@ -52,6 +52,18 @@ export function buildReminders(data: Data, now = new Date()): Reminder[] {
     const weekday = Math.max(0, Math.min(6, Number(data.settings.weeklyDay ?? 0)));
     out.push({ id: reminderId("proactive:weekly"), title: "LIFE OS · Weekly review", body: "Your weekly progress review is ready.", channelId: "life_os_reminders", schedule: { on: { weekday: weekday + 1, ...weekly }, allowWhileIdle: true }, extra: { lifeOs: "true", proactiveKind: "weekly" } });
   }
+  for (const reminder of data.opportunityReminders || []) {
+    const at = new Date(reminder.reminderAt);
+    if (!reminder.notificationId || !Number.isFinite(at.getTime()) || at <= now) continue;
+    out.push({
+      id: reminder.notificationId,
+      title: "LIFE OS · Application deadline",
+      body: `${reminder.title}. Application deadline: ${reminder.deadline}. Check the official organiser's page.`,
+      channelId: "life_os_reminders",
+      extra: { lifeOs: "true", kind: "opportunity-deadline", opportunityId: reminder.opportunityId },
+      schedule: { at, allowWhileIdle: true },
+    });
+  }
   for (const m of data.medications) {
     if (m.active === false) continue;
     const refill = toDateTime(m.refill, "09:00");

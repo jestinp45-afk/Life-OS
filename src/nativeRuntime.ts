@@ -1,10 +1,24 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { normaliseSpeechRms, type VoiceAudioCapabilities } from "./voiceAudio";
 
 export type PermissionName = "microphone" | "location" | "notifications";
 export type PermissionStatus = "not-requested" | "granted" | "denied" | "permanently-denied" | "unavailable";
 export type PermissionResult = { status: PermissionStatus; canAskAgain: boolean; explanation: string };
 type LocationResult = { latitude: number; longitude: number; accuracy?: number; timestamp?: number };
-type SpeechResult = { text?: string; isFinal?: boolean; language?: string; error?: string; fatal?: boolean };
+type SpeechResult = { text?: string; isFinal?: boolean; language?: string; error?: string; fatal?: boolean; rmsDb?: number };
+export type BackgroundWorkStatus = {
+  maintenanceState: string;
+  autonomyState: string;
+  manualState: string;
+  lastSyncStatus: string;
+  lastSyncMessage: string;
+  lastAttemptAt: number;
+  lastSuccessAt: number;
+  lastAlertCount: number;
+  lastHttpStatus: number;
+  configured: boolean;
+  executionModel: string;
+};
 
 type NativeRuntimePlugin = {
   startVoiceSession(): Promise<{ started: boolean; reason?: string }>;
@@ -17,12 +31,15 @@ type NativeRuntimePlugin = {
   openAppSettings(): Promise<void>;
   getExactAlarmStatus(): Promise<{ required: boolean; granted: boolean; explanation: string }>;
   getSpeechRecognitionStatus(): Promise<{ available: boolean; explanation: string }>;
+  getVoiceAudioCapabilities(): Promise<VoiceAudioCapabilities>;
   openExactAlarmSettings(): Promise<void>;
   scheduleBackgroundMaintenance(): Promise<{ scheduled: boolean }>;
   getNetworkState(): Promise<{ connected: boolean; type: string }>;
   configureAutonomySync(options: { workerUrl: string; monitorToken: string }): Promise<{ scheduled: boolean; intervalHours: number; security: string }>;
   stopAutonomySync(): Promise<void>;
-  addListener(eventName: "speechResult" | "speechStart" | "speechError" | "speechReady", listenerFunc: (event: SpeechResult) => void): Promise<PluginListenerHandle>;
+  runAutonomySyncNow(): Promise<{ scheduled: boolean; mode: string }>;
+  getBackgroundWorkStatus(): Promise<BackgroundWorkStatus>;
+  addListener(eventName: "speechResult" | "speechStart" | "speechError" | "speechReady" | "speechRms" | "voiceSessionStopped", listenerFunc: (event: SpeechResult) => void): Promise<PluginListenerHandle>;
 };
 
 const NativeRuntime = registerPlugin<NativeRuntimePlugin>("NativeRuntime");
@@ -88,6 +105,16 @@ export async function getExactAlarmStatus(): Promise<{ required: boolean; grante
   return { required: false, granted: true, explanation: "Exact alarm special access is not applicable on this platform." };
 }
 
+export async function getVoiceAudioCapabilities(): Promise<VoiceAudioCapabilities> {
+  if (isAndroid()) {
+    try { return await NativeRuntime.getVoiceAudioCapabilities(); }
+    catch { return { platform: "android", recognizerAvailable: false, echoCancellerAvailable: false, noiseSuppressorAvailable: false, automaticGainControlAvailable: false, captureLevelMeter: "unavailable", processingOwner: "unavailable", note: "Android audio capability information could not be read." }; }
+  }
+  const web = window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+  const available = !!(web.SpeechRecognition || web.webkitSpeechRecognition);
+  return { platform: Capacitor.getPlatform(), recognizerAvailable: available, echoCancellerAvailable: false, noiseSuppressorAvailable: false, automaticGainControlAvailable: false, captureLevelMeter: available ? "speech-activity-estimate" : "unavailable", processingOwner: available ? "browser" : "unavailable", note: available ? "The browser manages its own microphone processing; Life-OS does not receive raw audio samples." : "Speech recognition is unavailable on this platform." };
+}
+
 export async function getSpeechRecognitionStatus(): Promise<{ available: boolean; explanation: string }> {
   if (isAndroid()) return NativeRuntime.getSpeechRecognitionStatus();
   const web = window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
@@ -118,6 +145,8 @@ export async function stopNativeVoiceSession(): Promise<void> {
 export async function startNativeSpeechRecognition(language: string, handlers: {
   onText: (text: string, isFinal: boolean) => void;
   onSpeechStart?: () => void;
+  onAudioLevel?: (level: number) => void;
+  onSessionStopped?: () => void;
   onError: (message: string, fatal?: boolean) => void;
 }): Promise<() => void> {
   if (!isAndroid()) throw new Error("Native Android speech recognition is unavailable on this platform.");
@@ -126,7 +155,9 @@ export async function startNativeSpeechRecognition(language: string, handlers: {
   try {
     handles.push(await NativeRuntime.addListener("speechResult", event => { if (!stopped && event.text) handlers.onText(event.text, event.isFinal === true); }));
     handles.push(await NativeRuntime.addListener("speechStart", () => { if (!stopped) handlers.onSpeechStart?.(); }));
+    handles.push(await NativeRuntime.addListener("speechRms", event => { if (!stopped && typeof event.rmsDb === "number") handlers.onAudioLevel?.(normaliseSpeechRms(event.rmsDb)); }));
     handles.push(await NativeRuntime.addListener("speechError", event => { if (!stopped && event.error) handlers.onError(event.error, event.fatal === true); }));
+    handles.push(await NativeRuntime.addListener("voiceSessionStopped", () => { if (!stopped) handlers.onSessionStopped?.(); }));
     const result = await NativeRuntime.startSpeechRecognition({ language });
     if (!result.started) throw new Error(result.reason || "Android speech recognition could not start.");
   } catch (error) {
@@ -137,6 +168,7 @@ export async function startNativeSpeechRecognition(language: string, handlers: {
   return () => {
     if (stopped) return;
     stopped = true;
+    handlers.onAudioLevel?.(0);
     void Promise.all(handles.map(handle => handle.remove().catch(() => {})));
     void NativeRuntime.stopSpeechRecognition().catch(() => {});
   };
@@ -165,4 +197,16 @@ export async function configureNativeAutonomySync(options: { workerUrl: string; 
 export async function stopNativeAutonomySync(): Promise<void> {
   if (!isAndroid()) return;
   await NativeRuntime.stopAutonomySync();
+}
+
+
+export async function getNativeBackgroundWorkStatus(): Promise<BackgroundWorkStatus | null> {
+  if (!isAndroid()) return null;
+  return NativeRuntime.getBackgroundWorkStatus();
+}
+
+export async function runNativeAutonomySyncNow(): Promise<void> {
+  if (!isAndroid()) return;
+  const result = await NativeRuntime.runAutonomySyncNow();
+  if (!result.scheduled) throw new Error("Android could not queue a background alert sync.");
 }

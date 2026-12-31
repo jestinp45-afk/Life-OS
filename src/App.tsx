@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity, Mic, MicOff, CloudSun, Search, Home, LayoutDashboard, Sparkles, Wifi, WifiOff, LogIn, LogOut, ShieldCheck } from "lucide-react";
+import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity, Mic, MicOff, CloudSun, Search, Home, LayoutDashboard, Sparkles, Wifi, WifiOff, LogIn, LogOut, ShieldCheck, History, PlusCircle, Square, Bookmark, Target, ClipboardList, Volume2 } from "lucide-react";
 import { AGENTS, NAV, initial } from "./data";
 import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
@@ -11,7 +11,7 @@ import { sharedGroups, GROUPS } from "./agents/online";
 import { buildPatterns } from "./patterns";
 import { isToday, thisMonth, today, weekStart } from "./dates";
 import { toggleTask } from "./tasks";
-import { syncReminders } from "./reminders";
+import { syncReminders, reminderId } from "./reminders";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import Coach from "./Coach";
 import { extract } from "./extract";
@@ -20,24 +20,32 @@ import { Findings, Setting } from "./parts";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { total, uid } from "./util";
 import More from "./More";
-import type { Data, AgentId, Task, Action, Profile } from "./types";
+import type { Data, AgentId, Task, Action, Profile, AutonomyAlert } from "./types";
 import { getWeather, getWeatherForCity } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
-import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance, configureNativeAutonomySync, stopNativeAutonomySync, isNativeAndroid, type PermissionName } from "./nativeRuntime";
+import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance, configureNativeAutonomySync, stopNativeAutonomySync, getVoiceAudioCapabilities, isNativeAndroid, type PermissionName } from "./nativeRuntime";
 import PermissionCenter from "./PermissionCenter";
-import { runAssistantManagers, buildOpeningBrief, buildManagerReviewSummary, managerDashboard, type ManagerCycle } from "./managers";
+import { runAssistantManagers, buildManagerReviewSummary, managerDashboard, type ManagerCycle } from "./managers";
 import LifeModules from "./LifeModules";
 import AutonomousManagement from "./AutonomousManagement";
 import SocialMedia from "./SocialMedia";
 import AutonomyCenter from "./AutonomyCenter";
-import { getAutonomyDeviceToken, getAutonomyPreferences, getAutonomyAlerts, saveAutonomyPreferences } from "./autonomyService";
+import GlobalOpportunities from "./GlobalOpportunities";
+import { getAutonomyDeviceToken, getAutonomyPreferences, getAutonomyAlerts, saveAutonomyPreferences, runAutonomyNow } from "./autonomyService";
 import { askOnline } from "./agents/online";
+import { planCentralRequest, createBrainRunRecord } from "./brain";
+import { opportunityReminderTime } from "./opportunityUtils";
 import { hasAuthConfiguration, initAuth, signInWithEmail, signOutAccount, signUpWithEmail, subscribeToAuthChanges, getAuthSession, type AuthSession } from "./auth";
 import { uploadEncryptedCloudBackup, restoreEncryptedCloudBackup } from "./cloudSync";
+import CompanionOrb from "./CompanionOrb";
+import CompanionVoiceSettings from "./CompanionVoiceSettings";
+import { discoverCompanionVoices, resolveOutputLanguage, selectedVoiceIndex, setVoiceProfile, type CompanionVoice } from "./companionVoice";
+import type { VoiceAudioCapabilities } from "./voiceAudio";
+import { outputActivityFromSpeechProgress, shouldStopVoiceOnBackground } from "./voiceAudio";
 
-const icons: any = { home: Home, intelligence: BrainCircuit, life: LayoutDashboard, insights: ChartNoAxesCombined, settings: Settings };
+const icons: any = { home: Sparkles, intelligence: BrainCircuit, agents: Bot, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
 
 const LIFE_GROUPS: [string, string][] = [
@@ -53,7 +61,6 @@ const LIFE_SUBVIEWS: Record<string, [string, string][]> = {
 const AGENT_AREAS = ["All", ...Array.from(new Set(AGENTS.map(a => a.area)))];
 
 export default function App() {
-  const [intelligenceView, setIntelligenceView] = useState("brain");
   const [lifeGroup, setLifeGroup] = useState("plan");
   const [lifeView, setLifeView] = useState("planner");
   const [agentArea, setAgentArea] = useState("All");
@@ -76,6 +83,7 @@ export default function App() {
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [opportunityRefreshing, setOpportunityRefreshing] = useState(false);
   const [filter, setFilter] = useState("All");
   const [modal, setModal] = useState<Kind | "">("");
   const [form, setForm] = useState<any>({});
@@ -92,14 +100,26 @@ export default function App() {
   const [weatherSummary, setWeatherSummary] = useState("");
   const [weatherCity, setWeatherCity] = useState(d.settings.manualWeatherCity || "");
   const [managerCycle, setManagerCycle] = useState<ManagerCycle>(() => runAssistantManagers(d));
-  const [openingBrief, setOpeningBrief] = useState("");
   const [autonomyBootstrapReady, setAutonomyBootstrapReady] = useState(false);
   const [permissionRequest, setPermissionRequest] = useState<{ permission: PermissionName; source: "startup" | "settings" | "voice" | "weather" } | null>(null);
   const [permissionRequestBusy, setPermissionRequestBusy] = useState(false);
   const [listening, setListening] = useState(false);
-  const [supportedVoices, setSupportedVoices] = useState<Array<{ name: string; lang: string }>>([]);
+  const [speaking, setSpeaking] = useState(false);
+  const [supportedVoices, setSupportedVoices] = useState<CompanionVoice[]>([]);
+  const [supportedVoiceLanguages, setSupportedVoiceLanguages] = useState<string[]>([]);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
+  const [speakingText, setSpeakingText] = useState("");
+  const [speechPosition, setSpeechPosition] = useState(0);
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [voiceInputLevel, setVoiceInputLevel] = useState(0);
+  const [voiceOutputLevel, setVoiceOutputLevel] = useState(0);
+  const [voiceAudioCapabilities, setVoiceAudioCapabilities] = useState<VoiceAudioCapabilities | null>(null);
+  const [ephemeralChats, setEphemeralChats] = useState<Array<{ id: string; role: "user" | "assistant"; content: string; conversationId: string; createdAt: string; actions?: Action[]; agent?: string }>>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
   const voiceStopRef = useRef<(() => void) | null>(null);
-  const openingBriefStartedRef = useRef(false);
+  const speechPlaybackTokenRef = useRef(0);
+  const startupGreetingStartedRef = useRef(false);
   const welcomeSpeechPromiseRef = useRef<Promise<void> | null>(null);
   const autoVoiceAttemptedRef = useRef(false);
   const startupPermissionFlowRef = useRef(false);
@@ -107,14 +127,23 @@ export default function App() {
   const startupPermissionQueueRef = useRef<Array<{ permission: PermissionName; source: "startup" }>>([]);
   const voiceActiveRef = useRef(false);
   const voiceLanguageRef = useRef("en-IN");
-  const voiceRateRef = useRef(1);
   const busyRef = useRef(false);
   const voiceQueueRef = useRef<string[]>([]);
   const voiceSendRef = useRef<(text: string, language: string) => void>(() => {});
-  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); };
-  voiceRateRef.current = d.settings.voiceRate ?? 1;
+  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); if (!active) { setSpeaking(false); setLiveTranscript(""); setVoiceInputLevel(0); setVoiceOutputLevel(0); } };
   const intelligence = buildPersonalIntelligence(d);
   const proactiveDashboard = buildProactiveDashboard(d);
+  const activeNavPage = page === "life" || page === "insights" ? "home" : page;
+  const pageTitle = page === "home" ? "AI Companion" : page === "intelligence" ? "Central Brain" : page === "agents" ? "Managers & Agents" : page === "life" ? "Personal workspace" : page === "insights" ? "Progress & insights" : "Settings";
+  const companionOrbState = speaking ? "responding" : busy ? "thinking" : listening ? "listening" : "idle";
+  const companionOrbLabel = speaking ? "Responding" : busy ? "Thinking through your request" : listening ? "Listening for your voice" : "Ready when you are";
+  const companionOrbLevel = speaking ? (voiceOutputLevel || outputActivityFromSpeechProgress(speechPosition, speakingText.length)) : listening ? voiceInputLevel : busy ? 0.42 : 0.16;
+  const activeConversationId = d.settings.activeConversationId || d.conversations?.[0]?.id || "main-conversation";
+  const activeChats = [...d.chats.filter(message => (message.conversationId || "legacy-conversation") === activeConversationId), ...ephemeralChats.filter(message => message.conversationId === activeConversationId)].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const orderedConversations = [...(d.conversations || [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const savedOpportunityIds = d.savedOpportunityIds || [];
+  const savedOpportunities = (d.autonomyAlerts || []).filter(alert => savedOpportunityIds.includes(alert.id));
+  const opportunityCandidates = (d.autonomyAlerts || []).filter(alert => /opportunit|volunteer|summit|conference|fellowship|forum|youth programme|youth program/i.test(`${alert.kind} ${alert.title}`));
 
   useEffect(() => {
     let active = true;
@@ -149,16 +178,56 @@ export default function App() {
   useEffect(() => {
     const cycle = runAssistantManagers(d);
     setManagerCycle(cycle);
-    if (openingBriefStartedRef.current) setOpeningBrief(buildOpeningBrief(d, cycle));
   }, [d]);
   useEffect(() => () => { voiceActiveRef.current = false; voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {}); TextToSpeech.stop().catch(() => {}); }, []);
+  const refreshCompanionVoices = async () => {
+    try {
+      const catalog = await discoverCompanionVoices();
+      setSupportedVoices(catalog.voices);
+      setSupportedVoiceLanguages(catalog.languages);
+      if (!catalog.voices.length) setToast("No system text-to-speech voices were found. Install a voice pack in Android settings, then refresh.");
+      else setToast(`${catalog.voices.length} installed voice(s) discovered.`);
+    } catch {
+      setSupportedVoices([]);
+      setSupportedVoiceLanguages([]);
+      setToast("The device text-to-speech service could not list its installed voices.");
+    }
+  };
   useEffect(() => {
     let active = true;
-    TextToSpeech.getSupportedVoices().then(result => {
-      if (active) setSupportedVoices((result.voices || []).map(v => ({ name: v.name, lang: v.lang })));
-    }).catch(() => { if (active) setSupportedVoices([]); });
+    discoverCompanionVoices().then(catalog => {
+      if (!active) return;
+      setSupportedVoices(catalog.voices);
+      setSupportedVoiceLanguages(catalog.languages);
+    }).catch(() => { if (active) { setSupportedVoices([]); setSupportedVoiceLanguages([]); } });
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    let active = true;
+    getVoiceAudioCapabilities().then(capabilities => { if (active) setVoiceAudioCapabilities(capabilities); }).catch(() => { if (active) setVoiceAudioCapabilities(null); });
+    return () => { active = false; };
+  }, []);
+  const refreshVoiceAudioCapabilities = async () => {
+    try { setVoiceAudioCapabilities(await getVoiceAudioCapabilities()); }
+    catch { setToast("Audio-processing information could not be refreshed."); }
+  };
+  useEffect(() => {
+    let handle: { remove: () => Promise<void> } | null = null;
+    let active = true;
+    TextToSpeech.addListener("onRangeStart", event => {
+      if (!active) return;
+      const position = Math.max(0, event.end || event.start || 0);
+      setSpeechPosition(position);
+      setVoiceOutputLevel(Math.min(1, Math.max(0.25, 0.32 + Math.max(0, (event.end || 0) - (event.start || 0)) / 14)));
+    }).then(value => { if (active) handle = value; else void value.remove(); }).catch(() => {});
+    return () => { active = false; if (handle) void handle.remove(); };
+  }, []);
+  useEffect(() => {
+    if (!showHistory) return;
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setShowHistory(false); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [showHistory]);
   // An unfinished form survives the auto-lock.
   const [draftRead, setDraftRead] = useState(false);
   useEffect(() => {
@@ -178,16 +247,22 @@ export default function App() {
     // Refresh dates and reminders when the app comes back to the front, and after midnight.
     const onShow = () => {
       if (document.visibilityState === "visible") { setDay(today()); setWake(n => n + 1); }
-      // A user-started Android foreground voice session may continue while the
-      // app is backgrounded. The native service owns its persistent notification.
+      if (document.visibilityState === "hidden" && shouldStopVoiceOnBackground(voiceActiveRef.current, d.settings.voiceContinueWhenBackground === true)) {
+        voiceQueueRef.current = [];
+        voiceStopRef.current?.(); voiceStopRef.current = null;
+        void stopNativeVoiceSession().catch(() => {});
+        void TextToSpeech.stop().catch(() => {});
+        setVoiceActive(false);
+        setToast("Voice session stopped because Life-OS moved to the background. Enable background continuation in Settings to keep it active with the ongoing notification.");
+      }
     };
     document.addEventListener("visibilitychange", onShow);
     const timer = setInterval(() => setDay(today()), 60000);
     return () => { document.removeEventListener("visibilitychange", onShow); clearInterval(timer); };
-  }, []);
+  }, [d.settings.voiceContinueWhenBackground]);
   useEffect(() => {
     syncReminders(d).then(problem => { if (problem) setToast(problem); });
-  }, [d.tasks, d.medications, d.settings.notifications, d.settings.session, d.settings.proactiveEnabled, d.settings.morningTime, d.settings.eveningTime, d.settings.weeklyDay, d.settings.weeklyTime, day, wake]);
+  }, [d.tasks, d.medications, d.settings.notifications, d.settings.session, d.settings.proactiveEnabled, d.settings.morningTime, d.settings.eveningTime, d.settings.weeklyDay, d.settings.weeklyTime, d.opportunityReminders, day, wake]);
   useEffect(() => {
     scheduleNativeBackgroundMaintenance().catch(error => setToast("Background maintenance could not be scheduled: " + String(error)));
   }, []);
@@ -262,6 +337,178 @@ export default function App() {
 
   const patch = (x: Partial<Data>) => setData(a => ({ ...a, ...x }));
   const settings = (x: Partial<Data["settings"]>) => setData(a => ({ ...a, settings: { ...a.settings, ...x } }));
+  const createConversation = () => {
+    if (busyRef.current) { setToast("Wait until the current reply is complete before starting a new conversation."); return; }
+    const id = uid();
+    const now = new Date().toISOString();
+    setData(current => {
+      const conversations = [{ id, title: "New conversation", createdAt: now, updatedAt: now }, ...(current.conversations || [])].slice(0, 60);
+      const retainedIds = new Set(conversations.map(item => item.id));
+      return {
+        ...current,
+        conversations,
+        chats: current.chats.filter(message => !message.conversationId || retainedIds.has(message.conversationId)),
+        settings: { ...current.settings, activeConversationId: id },
+      };
+    });
+    setShowHistory(false);
+    setQ("");
+  };
+  const resumeConversation = (id: string) => {
+    settings({ activeConversationId: id });
+    setShowHistory(false);
+    setQ("");
+  };
+  const deleteConversation = (id: string) => {
+    if (!confirm("Delete this conversation and its messages from this device?")) return;
+    setData(current => {
+      const conversations = (current.conversations || []).filter(item => item.id !== id);
+      const nextActive = current.settings.activeConversationId === id ? conversations[0]?.id : current.settings.activeConversationId;
+      return {
+        ...current,
+        conversations,
+        chats: current.chats.filter(message => (message.conversationId || "legacy-conversation") !== id),
+        settings: { ...current.settings, activeConversationId: nextActive },
+      };
+    });
+  };
+  const clearActiveConversation = () => {
+    if (!confirm("Clear only this conversation? Other saved conversations will remain.")) return;
+    setData(current => ({
+      ...current,
+      chats: current.chats.filter(message => (message.conversationId || "legacy-conversation") !== activeConversationId),
+      conversations: (current.conversations || []).map(item => item.id === activeConversationId ? { ...item, title: "New conversation", updatedAt: new Date().toISOString() } : item),
+    }));
+  };
+  const assignCompanionVoice = (gender: "male" | "female", voiceId: string) => {
+    const language = d.settings.voiceOutputLanguage || "en";
+    settings({ voiceProfiles: setVoiceProfile(d.settings.voiceProfiles, language, gender, voiceId) });
+  };
+  const saveOpportunity = (id: string) => {
+    const saved = new Set<string>(d.savedOpportunityIds || []);
+    if (saved.has(id)) saved.delete(id); else saved.add(id);
+    patch({ savedOpportunityIds: Array.from(saved) });
+  };
+  const toggleOpportunityReminder = (item: AutonomyAlert) => {
+    const current = d.opportunityReminders || [];
+    const existing = current.find(reminder => reminder.opportunityId === item.id);
+    if (existing) {
+      void LocalNotifications.cancel({ notifications: [{ id: existing.notificationId }] }).catch(() => {});
+      patch({ opportunityReminders: current.filter(reminder => reminder.opportunityId !== item.id) });
+      setToast("The local application-deadline reminder was removed.");
+      return;
+    }
+    const deadline = item.applicationDeadline || item.details?.applicationDeadline || undefined;
+    const reminderAt = opportunityReminderTime(deadline);
+    if (!deadline || !reminderAt) {
+      setToast("A future application deadline has not been confirmed on the source, so a reminder cannot be scheduled.");
+      return;
+    }
+    const notificationId = reminderId("opportunity:" + item.id);
+    patch({ opportunityReminders: [...current, { id: `opportunity:${item.id}`, opportunityId: item.id, title: item.title, deadline, reminderAt: reminderAt.toISOString(), notificationId }] });
+    setToast(d.settings.notifications ? "Application-deadline reminder saved on this device." : "Reminder saved. Enable notifications in Settings to schedule its delivery.");
+  };
+  const refreshGlobalOpportunities = async () => {
+    const token = authSession?.access_token;
+    if (!token || !autonomyServiceActive) {
+      setToast("Sign in and configure the Life-OS research service before scanning official opportunity sources.");
+      return;
+    }
+    if (!d.autonomyPreferences?.enabled) {
+      setToast("Enable Background Opportunity Discovery in Managers & Agents before running a research scan.");
+      setPage("agents");
+      return;
+    }
+    setOpportunityRefreshing(true);
+    try {
+      const result = await runAutonomyNow(token);
+      const alerts = await getAutonomyAlerts(token);
+      setData(current => {
+        const merged = new Map((current.autonomyAlerts || []).map(item => [item.id, item] as const));
+        alerts.forEach(item => merged.set(item.id, { ...merged.get(item.id), ...item }));
+        return { ...current, autonomyAlerts: Array.from(merged.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200) };
+      });
+      setToast(`${result.message} ${result.newFindings} updated or new finding(s) saved.`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "The official-source opportunity scan could not be completed.");
+    } finally {
+      setOpportunityRefreshing(false);
+    }
+  };
+  const stopSpeechOutput = async () => {
+    speechPlaybackTokenRef.current += 1;
+    await TextToSpeech.stop().catch(() => {});
+    setSpeaking(false);
+    setPreviewingVoice(false);
+    setSpeechPosition(0);
+    setVoiceOutputLevel(0);
+  };
+  const speakText = async (text: string) => {
+    const token = ++speechPlaybackTokenRef.current;
+    setSpeakingText(text);
+    setSpeechPosition(0);
+    setVoiceOutputLevel(0.42);
+    setSpeaking(true);
+    try {
+      // Voice discovery may still be running during the first welcome. Resolve it
+      // before choosing a saved male/female profile so the first line uses that voice.
+      let availableVoices = supportedVoices;
+      if (!availableVoices.length) {
+        const catalog = await discoverCompanionVoices();
+        availableVoices = catalog.voices;
+        setSupportedVoices(catalog.voices);
+        setSupportedVoiceLanguages(catalog.languages);
+      }
+      if (token !== speechPlaybackTokenRef.current) return;
+      const preferredLanguage = d.settings.voiceOutputLanguage || "en";
+      const outputLanguage = resolveOutputLanguage(
+        availableVoices,
+        preferredLanguage,
+        resolveSpeechLanguage(d.settings.profile.language, navigator.language),
+      );
+      const voice = selectedVoiceIndex(availableVoices, d.settings, preferredLanguage);
+      await TextToSpeech.speak({
+        text,
+        lang: outputLanguage,
+        rate: d.settings.voiceRate ?? 1,
+        pitch: d.settings.voicePitch ?? 1,
+        volume: d.settings.voiceVolume ?? 1,
+        ...(voice !== undefined ? { voice } : {}),
+      });
+      if (token === speechPlaybackTokenRef.current) { setSpeechPosition(text.length); setVoiceOutputLevel(0.18); }
+    } catch {
+      if (token === speechPlaybackTokenRef.current) setToast("Voice playback is unavailable. Check the installed TTS engine and language pack.");
+    } finally {
+      if (token === speechPlaybackTokenRef.current) { setSpeaking(false); setVoiceOutputLevel(0); }
+    }
+  };
+  const previewCompanionVoice = async (voice: CompanionVoice) => {
+    const token = ++speechPlaybackTokenRef.current;
+    setSpeakingText("This is a preview of your selected Life-OS Companion voice.");
+    setSpeechPosition(0);
+    setVoiceOutputLevel(0.42);
+    setSpeaking(true);
+    setPreviewingVoice(true);
+    try {
+      await TextToSpeech.speak({
+        text: "Hello. I'm your Life-OS Companion. How can I help you today?",
+        lang: voice.lang,
+        rate: d.settings.voiceRate ?? 1,
+        pitch: d.settings.voicePitch ?? 1,
+        volume: d.settings.voiceVolume ?? 1,
+        voice: voice.index,
+      });
+    } catch {
+      if (token === speechPlaybackTokenRef.current) setToast("This voice preview could not be played by the current TTS engine.");
+    } finally {
+      if (token === speechPlaybackTokenRef.current) { setSpeaking(false); setPreviewingVoice(false); setVoiceOutputLevel(0); }
+    }
+  };
+  const installSystemVoices = async () => {
+    if (!isNativeAndroid()) { setToast("Voice-pack installation is managed by your device or browser speech settings."); return; }
+    try { await TextToSpeech.openInstall(); setToast("Android voice-data settings opened. Install a voice pack, return to Life-OS and refresh voices."); }
+    catch { setToast("Android could not open voice-data installation. Open Settings → Text-to-speech output manually."); }
+  };
   const update = (list: ListKey, id: string, changes: any) => setData(a => ({ ...a, [list]: (a[list] as any[]).map(r => (r.id === id ? { ...r, ...changes } : r)) }));
   const remove = (list: ListKey, id: string) => {
     if (confirm("Delete this entry?")) setData(a => ({ ...a, [list]: (a[list] as any[]).filter(r => r.id !== id) }));
@@ -298,17 +545,49 @@ export default function App() {
     setToast(runs.length === 1 ? `Review done: ${runs[0].summary}.` : `${runs.length} agent reviews completed.`);
   };
 
-  const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean } = {}) => {
+  const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean; transient?: boolean } = {}) => {
     const msg = (preset ?? q).trim();
     if (!msg || busyRef.current) return;
     const messageShare = onlineActive ? ["online-chat", ...sharedGroups(d, options.agent)] : [];
+    const startedAt = Date.now();
+    const brainPlan = planCentralRequest(d, msg, sharedGroups(d, options.agent), options.agent);
+    let brainStatus: "completed" | "fallback" | "failed" = onlineActive && authSession ? "completed" : "fallback";
+    let brainErrorCode: string | undefined = onlineActive && authSession ? undefined : "LOCAL_MODE";
     // The Central Brain receives a fresh read-only manager cycle before handling the conversation.
-    const currentManagerCycle = runAssistantManagers(d);
-    setManagerCycle(currentManagerCycle);
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "user", content: msg, shared: messageShare }].slice(-200) }));
+    const currentManagerCycle = brainPlan.selectedAgents.length
+      ? runAssistantManagers(d, new Date(), brainPlan.selectedAgents, brainPlan.permittedGroups)
+      : undefined;
+    const conversationId = d.settings.activeConversationId || d.conversations?.[0]?.id || uid();
+    const sentAt = new Date().toISOString();
+    const userMessage = { id: uid(), role: "user" as const, content: msg, shared: messageShare, conversationId, createdAt: sentAt };
+    if (options.transient) {
+      setEphemeralChats(current => [...current, userMessage].slice(-80));
+      // Persist only the active thread identifier, never the spoken text itself.
+      setData(current => ({ ...current, settings: { ...current.settings, activeConversationId: conversationId } }));
+    } else {
+      setData(a => {
+        const conversations = [...(a.conversations || [])];
+        const sessionIndex = conversations.findIndex(item => item.id === conversationId);
+        const existing = sessionIndex >= 0 ? conversations[sessionIndex] : null;
+        const title = existing && existing.title !== "New conversation" ? existing.title : msg.replace(/\s+/g, " ").slice(0, 56);
+        const session = existing
+          ? { ...existing, title, updatedAt: sentAt }
+          : { id: conversationId, title, createdAt: sentAt, updatedAt: sentAt };
+        if (sessionIndex >= 0) conversations[sessionIndex] = session; else conversations.unshift(session);
+        const retainedConversations = conversations.slice(0, 60);
+        const retainedIds = new Set(retainedConversations.map(item => item.id));
+        const retainedChats = [...a.chats, userMessage]
+          .filter(message => !message.conversationId || retainedIds.has(message.conversationId)).slice(-500);
+        return {
+          ...a,
+          conversations: retainedConversations,
+          settings: { ...a.settings, activeConversationId: conversationId },
+          chats: retainedChats,
+        };
+      });
+    }
     if (!preset) setQ("");
-    setPage("intelligence");
-    setIntelligenceView("brain");
+    setPage("home");
     busyRef.current = true;
     setBusy(true);
     let reply = "";
@@ -323,22 +602,27 @@ export default function App() {
           managerStatus: item.managerStatus, centralStatus: item.centralStatus,
           limitations: (item.limitations || []).slice(0, 6),
         }));
-        const result = await askOnline(d, authSession.access_token, msg, { ...options, managerCycle: currentManagerCycle, autonomyAlerts: autonomousFindings });
+        // With transcript saving disabled, keep continuity in the current JS session only.
+        // The ephemeral turns are never written into the encrypted app data store.
+        const requestData = options.transient
+          ? { ...d, chats: [...d.chats, ...ephemeralChats.filter(message => message.conversationId === conversationId), userMessage] }
+          : d;
+        const result = await askOnline(requestData, authSession.access_token, msg, { ...options, brainPlan, managerCycle: currentManagerCycle, autonomyAlerts: autonomousFindings });
         reply = result.text;
         suggestions = result.actions;
         assistantShare = messageShare;
       } else {
         suggestions = extract(msg);
-        const wantsCoordination = /coordinate|collaborat|across (my|all)|whole life|balanced plan|weekly plan|daily plan|workload/i.test(msg);
-        const wantsProactivePlan = /tomorrow|next seven days|next 7 days|schedule conflict|balanced plan|workload risk/i.test(msg);
+        const wantsCoordination = brainPlan.intent.crossDomain;
+        const wantsProactivePlan = brainPlan.intent.kind === "planning" || /tomorrow|next seven days|next 7 days|schedule conflict|workload risk/i.test(msg);
         if (suggestions.length) reply = "I picked out these details. Add the correct ones and the agent will report back.";
         else if (wantsCoordination) {
-          const plan = coordinateAgents(d, msg, sharedGroups(d));
+          const plan = coordinateAgents(d, msg, brainPlan.permittedGroups, brainPlan.selectedAgents);
           const proposals = plan.proposals.map(p => `• ${p.agentName} (${p.priority}): ${p.recommendation}\n  Why: ${p.rationale}`).join("\n");
           const conflicts = plan.conflicts.map(c => `• ${c.description} Resolution: ${c.resolution}`).join("\n") || "• No cross-domain conflicts detected.";
           reply = `Central Brain collaboration review\n\n${plan.summary}\n\nSpecialist proposals\n${proposals || "• No proposals from the currently permitted records."}\n\nConflicts\n${conflicts}\n\nGovernance\n${plan.governance.map(x => `• ${x}`).join("\n")}\n\nThese are recommendations only. No agent contacted another agent and no records were changed.`;
         } else if (/orchestrat|prioriti[sz]e|central brain plan|make my plan|plan my day|plan my week/i.test(msg)) {
-          const plan = buildCentralOrchestration(d, msg, sharedGroups(d));
+          const plan = buildCentralOrchestration(d, msg, brainPlan.permittedGroups, undefined, 8, brainPlan.selectedAgents);
           const chosen = plan.selected.map((x, i) => `${i + 1}. [${x.priority}] ${x.title} · ${x.date}${x.time ? ` ${x.time}` : ""}\n   ${x.reason}`).join("\n");
           const deferred = plan.deferred.map(x => `• ${x.title} · ${x.date}`).join("\n") || "• None";
           reply = `Central Brain coordinated plan\n\n${plan.summary}\n\nPriority review\n${chosen || "No permitted commitments found."}\n\nDeferred\n${deferred}\n\nConflicts\n${plan.conflicts.map(x => `• ${x}`).join("\n") || "• No conflicts detected."}\n\nSafeguards\n${plan.safeguards.map(x => `• ${x}`).join("\n")}\n\nThis is a review plan only. Nothing was changed.`;
@@ -349,18 +633,32 @@ export default function App() {
           reply = `Proactive planning review\n\n${brief.summary}\n\nSignals\n${signals}\n\nTomorrow\n${brief.tomorrow.openTasks} open tasks · ${brief.tomorrow.studyDeadlines} study deadlines\n${steps}\n\nI have not changed your records. This is a local rules-based planning aid; check the dates and adjust anything that no longer applies.`;
         } else {
           reply = brainReply(msg, d);
-          if (/\b(today|tomorrow|upcoming|pending|updates?|briefing|what should i know|anything important|my responsibilities|my commitments)\b/i.test(msg)) {
+          if (currentManagerCycle && /\b(today|tomorrow|upcoming|pending|updates?|briefing|what should i know|anything important|my responsibilities|my commitments)\b/i.test(msg)) {
             reply += `\n\n${buildManagerReviewSummary(currentManagerCycle)}`;
           }
         }
       }
     } catch (e) {
+      brainStatus = "fallback";
+      brainErrorCode = e instanceof Error ? e.name : "ONLINE_REQUEST_FAILED";
       reply = `Online request unavailable (${e instanceof Error ? e.message : e}).\n\nLocal assistant response:\n${brainReply(msg, d)}`;
     }
+    if (options.transient && suggestions.length) {
+      reply = "I identified a possible change, but voice transcript saving is turned off, so I have not created a saved approval card. Type this request or enable voice transcript saving to review and approve changes to your records.";
+      suggestions = [];
+    }
     const agentName = AGENTS.find(a => a.id === options.agent)?.name;
-    setData(a => ({ ...a, chats: [...a.chats, { id: uid(), role: "assistant", content: reply, agent: agentName, actions: suggestions, shared: assistantShare }].slice(-200) }));
+    const completedAt = new Date().toISOString();
+    const assistantMessage = { id: uid(), role: "assistant" as const, content: reply, agent: agentName, actions: suggestions, shared: assistantShare, conversationId, createdAt: completedAt };
+    setData(a => ({
+      ...a,
+      conversations: options.transient ? (a.conversations || []) : (a.conversations || []).map(item => item.id === conversationId ? { ...item, updatedAt: completedAt } : item),
+      brainRuns: [createBrainRunRecord(brainPlan, brainStatus, startedAt, new Date(), brainErrorCode), ...(a.brainRuns || [])].slice(0, 100),
+      chats: options.transient ? a.chats : [...a.chats, assistantMessage].slice(-500),
+    }));
+    if (options.transient) setEphemeralChats(current => [...current, assistantMessage].slice(-80));
     if (voiceActiveRef.current) {
-      TextToSpeech.speak({ text: reply, lang: voiceLanguageRef.current || resolveSpeechLanguage(d.settings.profile.language, navigator.language), rate: voiceRateRef.current, ...(typeof d.settings.voiceIndex === "number" && d.settings.voiceIndex >= 0 ? { voice: d.settings.voiceIndex } : {}) }).catch(() => setToast("The reply was received, but spoken playback is unavailable."));
+      void speakText(reply);
     }
     busyRef.current = false;
     setBusy(false);
@@ -388,8 +686,7 @@ export default function App() {
       const prompt = buildProactiveConversation(d, kind);
       const label = kind === "morning" ? "Morning check-in" : kind === "evening" ? "Evening review" : "Weekly review";
       setData(current => ({ ...current, proactiveHistory: [{ id: uid(), kind, label, status: "opened", createdAt: new Date().toISOString() }, ...(current.proactiveHistory || [])].slice(0, 100) }));
-      setPage("intelligence");
-      setIntelligenceView("brain");
+      setPage("home");
       setTimeout(() => { if (alive) void send(prompt); }, 150);
     }).then(value => { if (alive) handle = value; else void value.remove(); }).catch(() => {});
     return () => { alive = false; if (handle) void handle.remove(); };
@@ -413,7 +710,7 @@ export default function App() {
       const next = { ...a, chats, [action.list]: [{ id: uid(), ...action.data }, ...a[action.list]] };
       const found = runAll(next, [action.agent]).flatMap(r => r.findings).map(f => `${f.title}: ${f.detail}`).join("\n");
       const name = AGENTS.find(x => x.id === action.agent)?.name;
-      return { ...next, chats: [...chats, { id: uid(), role: "assistant", agent: name, content: `Saved. ${found || "Nothing needs attention."}` }].slice(-200) };
+      return { ...next, chats: [...chats, { id: uid(), role: "assistant", agent: name, conversationId: chat?.conversationId || a.settings.activeConversationId || "legacy-conversation", createdAt: new Date().toISOString(), content: `Saved. ${found || "Nothing needs attention."}` }].slice(-500) };
     }
     const { title, due, time, priority, repeat } = action;
     return { ...a, chats, tasks: [{ id: uid(), title, due, time, priority, repeat, area: "Personal", done: false, remind: true }, ...a.tasks] };
@@ -490,15 +787,15 @@ export default function App() {
     // Navigation phrases are handled locally; other speech is sent to Central Brain.
     const command = text.trim().toLowerCase();
     const destinations: Array<[RegExp, string, string]> = [
-      [/^(open|go to|show) (home|dashboard)$/, "home", "Home"],
+      [/^(open|go to|show) (home|dashboard|ai companion|companion|chat)$/, "home", "AI Companion"],
       [/^(open|go to|show) (planner|my life|tasks)$/, "life", "My Life"],
       [/^(open|go to|show) (settings)$/, "settings", "Settings"],
-      [/^(open|go to|show) (central brain|intelligence|chat)$/, "intelligence", "Intelligence"],
+      [/^(open|go to|show) (central brain|intelligence)$/, "intelligence", "Central Brain"],
       [/^(open|go to|show) (insights|reports)$/, "insights", "Insights"],
     ];
     const destination = destinations.find(([pattern]) => pattern.test(command));
     if (destination) { setPage(destination[1]); setToast(`Opening ${destination[2]}.`); return; }
-    void send(text);
+    void send(text, { transient: d.settings.saveVoiceTranscripts === false });
   };
   const activateVoice = async (allowPermissionPrompt: boolean) => {
     if (voiceActiveRef.current) return;
@@ -514,12 +811,16 @@ export default function App() {
       if (welcomeSpeechPromiseRef.current) await welcomeSpeechPromiseRef.current.catch(() => {});
       // The Android microphone foreground service is started only while the app is visible.
       await startNativeVoiceSession();
-      voiceLanguageRef.current = resolveSpeechLanguage(d.settings.profile.language, navigator.language);
+      const inputPreference = d.settings.voiceInputLanguage || "auto";
+      voiceLanguageRef.current = inputPreference === "auto" ? resolveSpeechLanguage(d.settings.profile.language, navigator.language) : inputPreference;
+      const inputLabel = inputPreference === "auto" ? "Auto detect" : ({ "en-IN": "English", "ml-IN": "Malayalam", "hi-IN": "Hindi", "ta-IN": "Tamil" } as Record<string, string>)[inputPreference] || inputPreference;
       setVoiceActive(true);
       setToast("Voice conversation is active. Speak naturally; you can interrupt the assistant at any time.");
       voiceStopRef.current = startVoiceSession({
-        onText: (text, language) => voiceSendRef.current(text, language),
-        onSpeechStart: () => { if (voiceActiveRef.current) TextToSpeech.stop().catch(() => {}); },
+        onText: (text, language) => { setLiveTranscript(""); voiceSendRef.current(text, language); },
+        onPartialText: text => setLiveTranscript(text),
+        onSpeechStart: () => { setVoiceInputLevel(0.72); if (voiceActiveRef.current) void stopSpeechOutput(); },
+        onAudioLevel: level => setVoiceInputLevel(level),
         onLanguage: language => { voiceLanguageRef.current = language; },
         onError: message => {
           setToast(message);
@@ -532,9 +833,10 @@ export default function App() {
           voiceStopRef.current = null;
           stopNativeVoiceSession().catch(() => {});
         },
-      }, d.settings.profile.language, 1050);
+      }, inputLabel, d.settings.voiceSilenceMs ?? 1050);
     } catch (error) {
       setVoiceActive(false);
+      setLiveTranscript("");
       setToast(error instanceof Error ? error.message : "Voice conversation could not start. Check microphone and speech-service permissions.");
       await stopNativeVoiceSession().catch(() => {});
     }
@@ -544,7 +846,7 @@ export default function App() {
       voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null;
       await stopNativeVoiceSession().catch(() => {});
       setVoiceActive(false);
-      TextToSpeech.stop().catch(() => {});
+      await stopSpeechOutput();
       setToast("Voice conversation paused.");
       return;
     }
@@ -621,23 +923,22 @@ export default function App() {
     }
   };
 
-  // One welcome per app launch after the local vault and account state are ready.
+  // Keep startup calm: the opening line is intentionally short and is not inserted
+  // into the conversation history as an unsolicited paragraph.
   useEffect(() => {
-    if (!draftRead || !authReady || !autonomyBootstrapReady || openingBriefStartedRef.current) return;
-    openingBriefStartedRef.current = true;
+    if (!draftRead || !authReady || startupGreetingStartedRef.current) return;
+    startupGreetingStartedRef.current = true;
     const cycle = runAssistantManagers(d);
     setManagerCycle(cycle);
-    const brief = buildOpeningBrief(d, cycle);
-    setOpeningBrief(brief);
-    setData(current => ({ ...current, chats: [...current.chats, { id: uid(), role: "assistant", content: brief, createdAt: new Date().toISOString(), agent: "Life-OS" }].slice(-200) }));
+    const greeting = `Welcome back${d.settings.name ? `, ${d.settings.name}` : ""}. I'm ready when you are.`;
     if (d.settings.voiceAutoWelcome !== false) {
-      const speak = TextToSpeech.speak({ text: brief, lang: resolveSpeechLanguage(d.settings.profile.language, navigator.language), rate: d.settings.voiceRate ?? 1 }).then(() => undefined).catch(() => undefined);
-      const safetyTimeout = new Promise<void>(resolve => window.setTimeout(resolve, 45000));
+      const speak = speakText(greeting).then(() => undefined).catch(() => undefined);
+      const safetyTimeout = new Promise<void>(resolve => window.setTimeout(resolve, 12000));
       welcomeSpeechPromiseRef.current = Promise.race([speak, safetyTimeout]);
     } else {
       welcomeSpeechPromiseRef.current = Promise.resolve();
     }
-  }, [draftRead, authReady, autonomyBootstrapReady]);
+  }, [draftRead, authReady]);
 
   // Build a contextual, one-at-a-time permission queue after the welcome is visible.
   // A short in-app explanation precedes Android's runtime prompt; a prior denial is not nagged on every launch.
@@ -776,95 +1077,166 @@ export default function App() {
   );
 
   return (
-    <div className={`app ${d.settings.theme}`}>
+    <div className={`app ${d.settings.theme} ${d.settings.reduceMotion ? "reduce-motion" : ""}`}>
       <aside>
         <div className="logo"><span className="logo-mark">L</span><span className="logo-word">LIFE OS</span><small>PERSONAL LIFE SYSTEM</small></div>
-        <nav aria-label="Main navigation">{NAV.map(([id, label]) => { const I = icons[id]; return <button key={id} className={page === id ? "active" : ""} onClick={() => setPage(id)}><I size={19} /><span>{label}</span></button>; })}</nav>
+        <nav aria-label="Main navigation">{NAV.map(([id, label]) => { const I = icons[id]; return <button key={id} className={activeNavPage === id ? "active" : ""} aria-current={activeNavPage === id ? "page" : undefined} onClick={() => setPage(id)}><I size={19} /><span>{label}</span></button>; })}</nav>
         <div className="aside-status"><span className={onlineActive ? "status-dot online" : "status-dot"}></span><span>{onlineActive ? "Online AI enabled" : authSession ? "Signed in · Offline" : "Local mode"}</span></div>
       </aside>
       <main>
         <header>
-          <div><b>{NAV.find(x => x[0] === page)?.[1] || "Home"}</b><small>{new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</small></div>
-          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span>{listening && <span className="connection-chip online">Voice active</span>}<button className="profile-chip" onClick={toggleVoice} aria-label={listening ? "End voice conversation" : "Start voice conversation"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>}</button><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
+          <div><b>{pageTitle}</b><small>{new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</small></div>
+          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span>{listening && <span className="connection-chip online">Voice active</span>}<button className="profile-chip" onClick={() => { if (page !== "home") setPage("home"); void toggleVoice(); }} aria-label={listening ? "End voice conversation" : "Open AI Companion voice"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>}</button><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
         </header>
         <section>
           {page === "home" && <>
-            {head(`Life-OS${d.settings.name ? ` · ${d.settings.name}` : ""}`, "Your personal assistant is here. Talk naturally; Life-OS remembers context and follows up.")}
-            <div className="hero gradient-hero conversation-hero"><div><small>YOUR PERSONAL AI COMPANION</small><h2>{d.settings.name ? `Welcome back, ${d.settings.name}.` : "Welcome back."}</h2><p>{openingBrief || "I'm reviewing the information you've chosen to save. You can speak naturally or type a message; you don't need to open an agent or start a separate session."}</p><div className="actions"><button className="primary" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}>Talk to Life-OS</button><button className="glass-button" onClick={() => { setPage("settings"); }}>Voice & permissions</button></div></div><div className="hero-orbit"><span>✦</span><i></i><b>∞</b></div></div>
-            <div className="manager-overview"><div className="between"><h2>Intelligence network</h2><span className="state-pill">Local review · online research when connected</span></div><div className="manager-grid">{managerDashboard(managerCycle).map(item => <div className="manager-card" key={item.id}><b>{item.title}</b><small>{item.findings} local finding(s) · Local consistency check: {item.firstStatus} · Central Brain recheck: {item.centralStatus}</small><small>{item.note}</small></div>)}</div></div>
-            <div className="home-shortcuts"><button className="shortcut-card tone-blue" onClick={() => { setPage("intelligence"); setIntelligenceView("brain"); }}><BrainCircuit/><span><b>Continue conversation</b><small>One assistant, all your life context</small></span></button><button className="shortcut-card tone-violet" onClick={() => { setPage("intelligence"); setIntelligenceView("agents"); }}><Bot/><span><b>Intelligence network</b><small>See existing specialist capabilities</small></span></button><button className="shortcut-card tone-teal" onClick={() => { setPage("life"); setLifeGroup("wellbeing"); setLifeView("health"); }}><HeartPulse/><span><b>Personal records</b><small>Health and reminders you control</small></span></button><button className="shortcut-card tone-orange" onClick={() => setPage("insights")}><ChartNoAxesCombined/><span><b>Progress overview</b><small>Your learning and financial records</small></span></button></div>
-          </>}
-          {page === "intelligence" && <div className="section-tabs"><button className={intelligenceView === "brain" ? "chosen" : ""} onClick={() => setIntelligenceView("brain")}>Central Brain</button><button className={intelligenceView === "agents" ? "chosen" : ""} onClick={() => setIntelligenceView("agents")}>17 Specialist Agents</button></div>}
-          {page === "life" && <>
-            <div className="section-tabs life-tabs">{LIFE_GROUPS.map(([id, label]) => <button key={id} className={lifeGroup === id ? "chosen" : ""} onClick={() => { setLifeGroup(id); setLifeView(LIFE_SUBVIEWS[id][0][0]); }}>{label}</button>)}</div>
-            <div className="section-tabs life-subtabs">{LIFE_SUBVIEWS[lifeGroup].map(([id, label]) => <button key={id} className={lifeView === id ? "chosen" : ""} onClick={() => setLifeView(id)}>{label}</button>)}</div>
-          </>}
+            <div className="companion-home">
+              <div className="companion-hero">
+                <div className="companion-hero-copy">
+                  <small className="eyebrow">LIFE-OS · YOUR AI COMPANION</small>
+                  <h1>{new Date().getHours() < 12 ? "Good morning" : new Date().getHours() < 17 ? "Good afternoon" : "Good evening"}{d.settings.name ? `, ${d.settings.name}` : ""}</h1>
+                  <p>I'm here when you need me. Tell me what matters today.</p>
+                  <div className={`companion-status companion-status--${companionOrbState}`} role="status">
+                    <span className="companion-status__dot" />
+                    <span>{companionOrbLabel}</span>
+                    {onlineActive && <span className="companion-status__online">· Online AI</span>}
+                  </div>
+                  <div className="actions companion-hero-actions">
+                    <button className="primary" onClick={() => { if (!listening) void toggleVoice(); }}><Mic size={15} /> {listening ? "Voice active" : "Start talking"}</button>
+                    <button className="secondary" onClick={() => setPage("settings")}>Voice & privacy settings</button>
+                  </div>
+                </div>
+                <div className="companion-orb-stage">
+                  <CompanionOrb state={companionOrbState} level={companionOrbLevel} />
+                  <span className="companion-orb-caption">{companionOrbLabel}</span>
+                </div>
+              </div>
 
-          {page === "intelligence" && intelligenceView === "brain" && <>
-            {head("AI Central Brain", "Main conversation and coordinated recommendations.")}
-            <section className="card proactive-dashboard">
-              <div className="between"><div><h2><Sparkles size={18}/> Proactive assistant</h2><p className="muted">Life-OS can check in, follow up and help prepare your next steps. Notifications open a guided conversation; records are not changed without approval.</p></div><span className={d.settings.proactiveEnabled !== false ? "state-pill good" : "state-pill"}>{d.settings.proactiveEnabled !== false ? "Enabled" : "Paused"}</span></div>
-              <div className="stats home-stats">{stat("Done today", proactiveDashboard.doneToday, "Tasks recorded complete")}{stat("Still due", proactiveDashboard.openToday, "Today's open tasks")}{stat("Overdue", proactiveDashboard.overdue, "Need review")}{stat("Study items", proactiveDashboard.studyOpen, "Still unfinished")}</div>
-              <div className="actions">
-                <button className="primary" disabled={busy} onClick={() => startProactive("morning")}>Morning check-in</button>
-                <button className="secondary" disabled={busy} onClick={() => startProactive("evening")}>Evening review</button>
-                <button className="secondary" disabled={busy} onClick={() => startProactive("weekly")}>Weekly review</button>
+              <div className="companion-prompt-strip" aria-label="Suggested requests">
+                <button onClick={() => void send("Plan my day around my priorities and available time.")}> <CalendarDays size={15} /> Plan my day</button>
+                <button onClick={() => void send("Review my progress and tell me what deserves attention.")}> <ChartNoAxesCombined size={15} /> Review progress</button>
+                <button onClick={() => void send("Help me balance study, health and rest this week.")}> <HeartPulse size={15} /> Balance my week</button>
+                <button onClick={() => void send("Find current global youth, volunteering and public-health opportunities relevant to my interests.")}> <Sparkles size={15} /> Find opportunities</button>
               </div>
-              <p className="muted">Next scheduled prompts: {d.settings.morningTime || "07:30"} morning · {d.settings.eveningTime || "20:30"} evening · {(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d.settings.weeklyDay ?? 0])} {d.settings.weeklyTime || "18:00"} weekly. Device notifications must be enabled.</p>
-              {(d.proactiveHistory || []).slice(0, 3).map((item: any) => <div className="list-row" key={item.id}><span className="grow"><b>{item.label || item.kind}</b><small>{new Date(item.createdAt).toLocaleString()} · {item.status || "opened"}</small></span></div>)}
-            </section>
-            <div className="brain card">
-              <div className="between"><b><BrainCircuit /> Central Brain</b><span>{onlineActive ? "Authenticated online AI" : "Local assistant"}</span></div>
-              {d.settings.online && <p className="muted">Shared with AI: {sharing.length ? sharing.join(", ") : "no saved data (choose in Settings)"}</p>}
-              <div className="actions">
-                <button className="secondary" disabled={busy} onClick={() => send("Analyse my patterns and suggest a plan that fits my style.", { deep: true })}>Analyse my patterns</button>
-                <button className="secondary" disabled={busy} onClick={() => send("Plan my day around my style and priorities.")}>Plan my day</button>
-                {d.chats.length > 0 && <button className="secondary" onClick={() => { if (confirm("Clear the conversation?")) patch({ chats: [] }); }}>Clear chat</button>}
-              </div>
-              <div className="messages">
-                {d.chats.length === 0 && <div className="welcome"><BrainCircuit size={42} /><h2>What would you like to organise?</h2><p>Ask about your day, health habits, finances, study plan or personal goals.</p>{["Plan my day", "Give me a progress report", "Help balance study and sleep"].map(s => <button key={s} className="secondary" onClick={() => setQ(s)}>{s}</button>)}</div>}
-                {d.chats.map(m => (
-                  <div key={m.id} className={"bubble " + m.role}>
-                    <small>{m.role === "user" ? "YOU" : (m.agent || "Central Brain").toUpperCase()}</small>
-                    <p>{m.content}</p>
-                    {m.role === "assistant" && <div className="actions">
-                      <button className="secondary" onClick={() => TextToSpeech.speak({ text: m.content, lang: resolveSpeechLanguage(d.settings.profile.language, navigator.language), rate: d.settings.voiceRate ?? 1, ...(typeof d.settings.voiceIndex === "number" && d.settings.voiceIndex >= 0 ? { voice: d.settings.voiceIndex } : {}) }).catch(() => setToast("Voice is not available."))}>Listen</button>
-                      <button className="secondary" aria-label="This response was helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "helpful") })}>Helpful</button>
-                      <button className="secondary" aria-label="This response was not helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "not-helpful") })}>Not helpful</button>
-                    </div>}
-                    {(m.actions || []).map((a: Action) => (
-                      <div className="suggestion" key={a.id}>
-                        <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : a.type === "record" ? a.label : `Remember: ${a.text}`}</span>
-                        {a.status ? <em>{a.status === "added" ? "Added" : "Skipped"}</em> : <>
-                          <button className="primary" onClick={() => decide(m.id, a, true)}>Add</button>
-                          <button className="secondary" onClick={() => decide(m.id, a, false)}>Skip</button>
-                        </>}
+
+              <div className="companion-chat card">
+                <div className="between companion-chat-heading">
+                  <div><small className="eyebrow">ONE CONVERSATION · ALL YOUR LIFE CONTEXT</small><h2>Talk to your Companion</h2><span className="companion-session-name">{(d.conversations || []).find(item => item.id === activeConversationId)?.title || "New conversation"}</span></div>
+                  <div className="actions companion-chat-toolbar">
+                    <button className="icon-btn" onClick={createConversation} aria-label="Start a new conversation" title="New conversation"><PlusCircle size={17}/></button>
+                    <button className="icon-btn" onClick={() => setShowHistory(value => !value)} aria-label="Show conversation history" aria-expanded={showHistory} aria-controls="companion-history-panel" title="Conversation history"><History size={17}/></button>
+                    {activeChats.length > 0 && <button className="icon-btn" onClick={clearActiveConversation} aria-label="Clear current conversation" title="Clear current conversation"><Trash2 size={16}/></button>}
+                    <button className="icon-btn companion-mic-button" onClick={() => void toggleVoice()} aria-label={listening ? "Pause voice conversation" : "Start voice conversation"}>{listening ? <MicOff size={17} /> : <Mic size={17} />}</button>
+                  </div>
+                </div>
+                {showHistory && <div className="companion-history" id="companion-history-panel" role="region" aria-label="Saved conversations">
+                  <div className="companion-history-search"><Search size={15}/><input value={historySearch} onChange={event => setHistorySearch(event.target.value)} placeholder="Search saved conversations" aria-label="Search conversation history" /></div>
+                  <div className="companion-history-list">
+                    {orderedConversations.filter(item => {
+                      const searchText = `${item.title} ${d.chats.filter(message => message.conversationId === item.id).map(message => message.content).join(" ")}`;
+                      return searchText.toLowerCase().includes(historySearch.trim().toLowerCase());
+                    }).map(item => (
+                      <div className={`companion-history-item ${item.id === activeConversationId ? "active" : ""}`} key={item.id}>
+                        <button className="companion-history-open" onClick={() => resumeConversation(item.id)}><b>{item.title}</b><small>{new Date(item.updatedAt).toLocaleString()}</small></button>
+                        <button className="icon-btn" onClick={() => deleteConversation(item.id)} aria-label={`Delete conversation ${item.title}`} title="Delete conversation"><Trash2 size={14}/></button>
                       </div>
                     ))}
+                    {!orderedConversations.length && <p className="muted">Your saved conversations will appear here.</p>}
                   </div>
-                ))}
-                {busy && <p>Thinking…</p>}
+                </div>}
+                <div className="messages companion-messages" aria-live="polite" aria-relevant="additions text" aria-label="Conversation messages">
+                  {activeChats.length === 0 && <div className="welcome companion-welcome"><CompanionOrb state="idle" size="compact"/><h3>I'm ready to help.</h3><p>Ask naturally. I'll coordinate the right Life-OS capabilities behind the scenes.</p></div>}
+                  {activeChats.map(m => (
+                    <div key={m.id} className={"bubble " + m.role}>
+                      <small>{m.role === "user" ? "YOU" : (m.agent || "AI COMPANION").toUpperCase()}{m.createdAt ? ` · ${new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}</small>
+                      <p>{m.content}</p>
+                      {m.role === "assistant" && <div className="actions">
+                        {speaking && speakingText === m.content ? <button className="secondary" onClick={() => void stopSpeechOutput()}><Square size={13}/> Stop</button> : <button className="secondary" onClick={() => void speakText(m.content)}><Volume2 size={14}/> Listen</button>}
+                        <button className="secondary" aria-label="This response was helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "helpful") })}>Helpful</button>
+                        <button className="secondary" aria-label="This response was not helpful" onClick={() => patch({ feedback: feedbackForReply(d, m.id, "not-helpful") })}>Not helpful</button>
+                      </div>}
+                      {(m.actions || []).map((a: Action) => (
+                        <div className="suggestion" key={a.id}>
+                          <small className="suggestion-meta">{a.status ? (a.status === "added" ? "Approved and saved" : "Dismissed") : "Suggestion only · nothing changes until you approve"}</small>
+                          <span>{a.type === "task" ? `Task: ${a.title} · ${a.due} ${a.time}${a.repeat !== "None" ? " · " + a.repeat : ""}` : a.type === "record" ? a.label : `Remember: ${a.text}`}</span>
+                          {a.status ? <em>{a.status === "added" ? "Added" : "Skipped"}</em> : <>
+                            <button className="primary" onClick={() => decide(m.id, a, true)}>Add</button>
+                            <button className="secondary" onClick={() => decide(m.id, a, false)}>Skip</button>
+                          </>}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                  {busy && <div className="companion-thinking" role="status"><span className="thinking-dots"><i/><i/><i/></span> Thinking through your request…</div>}
+                </div>
+                {speaking && <div className="companion-playback" role="status"><div><span className="companion-playback-dot"/> Speaking response</div><div className="companion-playback-track"><span style={{ width: `${speakingText.length ? Math.min(100, (speechPosition / speakingText.length) * 100) : 0}%` }}/></div><button className="icon-btn" onClick={() => void stopSpeechOutput()} aria-label="Stop voice playback"><Square size={14}/></button></div>}
+                <div className="companion-compose-wrap">
+                  {listening && <div className="voice-status" role="status"><span className="companion-status__dot"/><span>{liveTranscript || "Listening is active for this session. Speak naturally to interrupt a reply."}</span><span className="voice-activity-meter" aria-label={`Microphone activity ${Math.round(voiceInputLevel * 100)} percent`}><i style={{ transform: `scaleX(${voiceInputLevel})` }}/></span></div>}
+                  <form className="companion-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
+                    <input value={q} onChange={event => setQ(event.target.value)} placeholder="Message your AI Companion…" aria-label="Message your AI Companion" />
+                    <button className="companion-compose-mic" type="button" onClick={() => void toggleVoice()} aria-label={listening ? "Stop voice input" : "Start voice input"}>{listening ? <MicOff size={18}/> : <Mic size={18}/>}</button>
+                    <button className="primary companion-send" disabled={busy || !q.trim()} aria-label="Send message"><Send size={17}/></button>
+                  </form>
+                  <div className="companion-compose-footer"><span>Private records stay local unless you explicitly enable and approve sharing.</span><div className="companion-quick-voice" role="group" aria-label="Companion voice selection"><button type="button" title={d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.male ? "Use assigned male voice" : "Assign a male voice in Settings first"} disabled={!d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.male} className={(d.settings.voiceGender || "system") === "male" ? "active" : ""} aria-pressed={(d.settings.voiceGender || "system") === "male"} onClick={() => settings({ voiceGender: "male" })}>Male</button><button type="button" title={d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.female ? "Use assigned female voice" : "Assign a female voice in Settings first"} disabled={!d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.female} className={(d.settings.voiceGender || "system") === "female" ? "active" : ""} aria-pressed={(d.settings.voiceGender || "system") === "female"} onClick={() => settings({ voiceGender: "female" })}>Female</button><button type="button" className={(d.settings.voiceGender || "system") === "system" ? "active" : ""} aria-pressed={(d.settings.voiceGender || "system") === "system"} onClick={() => settings({ voiceGender: "system" })}>Auto</button></div><button className="text-link" type="button" onClick={() => setPage("settings")}>Voice settings</button></div>
+                </div>
+                <small className="muted">Important decisions should be checked. Suggestions that change your records always require your approval.</small>
               </div>
-              <div className="actions voice-session-controls">
-                {listening ? <button type="button" className="secondary" aria-pressed="true" onClick={toggleVoice}><MicOff size={16} /> Pause voice conversation</button> : <span className="muted">Voice starts automatically when enabled in Settings. Text conversation is always available.</span>}
-                <label className="voice-speed">Speaking speed <select value={d.settings.voiceRate ?? 1} onChange={e => settings({ voiceRate: Number(e.target.value) })}><option value={0.8}>Slow</option><option value={1}>Normal</option><option value={1.15}>Fast</option><option value={1.3}>Faster</option></select></label>
-                <label className="voice-speed">Voice <select value={d.settings.voiceIndex ?? -1} onChange={e => settings({ voiceIndex: Number(e.target.value) })}><option value={-1}>System default</option>{supportedVoices.map((v, i) => <option key={`${v.name}-${v.lang}-${i}`} value={i}>{v.name} ({v.lang})</option>)}</select></label>
+
+              <div className="companion-context-grid" aria-label="Your personal context">
+                <button className="companion-context-card" onClick={() => void send("Review my open tasks and identify the best next action.")}><span className="context-icon"><ClipboardList size={17}/></span><b>Tasks</b><strong>{d.tasks.filter(task => !task.done).length}</strong><small>Open items</small></button>
+                <button className="companion-context-card" onClick={() => void send("Review my goals and tell me what progress needs attention.")}><span className="context-icon"><Target size={17}/></span><b>Goals</b><strong>{d.goals.length}</strong><small>Tracked goals</small></button>
+                <button className="companion-context-card" onClick={() => void send("Summarise my latest reports, insights and important findings.")}><span className="context-icon"><ChartNoAxesCombined size={17}/></span><b>Insights</b><strong>{d.findings.length}</strong><small>Recorded findings</small></button>
+                <button className="companion-context-card" onClick={() => void send("Show and review my saved global opportunities.")}><span className="context-icon"><Bookmark size={17}/></span><b>Opportunities</b><strong>{savedOpportunities.length}</strong><small>Saved listings</small></button>
               </div>
-              {listening && <p className="muted voice-status" role="status">Listening during this foreground session · automatic turn detection · spoken replies enabled · say something to interrupt playback.</p>}
-              <form onSubmit={e => { e.preventDefault(); send(); }}><input value={q} onChange={e => setQ(e.target.value)} placeholder="Ask your Central Brain…" /><button className="primary"><Send size={16} /></button></form>
-              <small className="muted">AI can be wrong. Check important advice. Nothing is saved without your approval.</small>
+              <GlobalOpportunities opportunities={opportunityCandidates} savedIds={savedOpportunityIds} remindedIds={(d.opportunityReminders||[]).map(item=>item.opportunityId)} canRefresh={Boolean(authSession?.access_token && autonomyServiceActive && d.autonomyPreferences?.enabled)} refreshing={opportunityRefreshing} onRefresh={() => void refreshGlobalOpportunities()} onSave={saveOpportunity} onReminder={toggleOpportunityReminder} />
+
+              <div className="companion-workspace card">
+                <div><small className="eyebrow">YOUR PERSONAL WORKSPACE</small><h2>Life areas, in one place</h2><p className="muted">Manage the records behind your Companion's guidance. You never need to choose or message an individual agent.</p></div>
+                <div className="companion-workspace-actions">
+                  <button className="shortcut-card tone-teal" onClick={() => { setPage("life"); setLifeGroup("plan"); setLifeView("planner"); }}><CalendarDays /><span><b>Personal workspace</b><small>Tasks, health, study, finance and spiritual growth</small></span></button>
+                  <button className="shortcut-card tone-violet" onClick={() => setPage("insights")}><ChartNoAxesCombined /><span><b>Progress & insights</b><small>Review patterns and recorded progress</small></span></button>
+                </div>
+              </div>
             </div>
-            <div className="between"><h2>Coordinated recommendations</h2><button className="primary" onClick={() => run()}>Run all agents</button></div>
-            <Findings findings={d.findings.slice(0, 10)} />
+          </>}
+
+          {page === "intelligence" && <>
+            {head("Central Brain", "The single coordinator behind your Companion. This view shows how requests are routed and checked; conversations start in AI Companion.")}
+            <div className="stats central-brain-stats">
+              {stat("Managers", managerCycle.reports.length, "Scoped management portfolios")}
+              {stat("Specialists", AGENTS.length, "Controlled capabilities")}
+              {stat("Brain runs", (d.brainRuns || []).length, "Recent private traces")}
+              {stat("Findings", managerCycle.reports.reduce((sum, report) => sum + report.findings.length, 0), "From permitted local records")}
+              {stat("Conversation turns", d.chats.length, "In Companion history")}
+            </div>
+            <div className="central-brain-flow card">
+              <div className="central-brain-node central-brain-node--companion"><Sparkles size={17} /><span><b>AI Companion</b><small>Your only AI interaction point</small></span></div>
+              <div className="central-brain-flow-line"><span>Request context · permissions · intent</span></div>
+              <div className="central-brain-node central-brain-node--brain"><BrainCircuit size={20} /><span><b>Central Brain</b><small>Plan · route · evaluate · combine</small></span></div>
+              <div className="central-brain-flow-line"><span>Controlled delegation · least-privilege access</span></div>
+              <div className="central-brain-manager-pills">{managerDashboard(managerCycle).map(item => <span key={item.id}>{item.title}</span>)}</div>
+              <p className="muted">Specialists return scoped results to their manager. Managers return evidence and limitations to the Central Brain. Agents do not freely message one another.</p>
+            </div>
+            <div className="between"><h2>Independent manager checks</h2><span className="state-pill">Updated {new Date(managerCycle.generatedAt).toLocaleTimeString()}</span></div>
+            <div className="manager-grid central-review-grid">{managerDashboard(managerCycle).map(item => <div className="manager-card" key={item.id}><div className="between"><b>{item.title}</b><span className={`state-pill ${item.firstStatus === "verified" && item.centralStatus === "verified" ? "good" : ""}`}>{item.centralStatus}</span></div><small>{item.specialists.length} primary specialists · {item.findings} local finding(s) · Manager: {item.firstStatus} · Central replay: {item.centralStatus}</small><small>{item.note}</small></div>)}</div>
+            <div className="card brain-trace-card"><div className="between"><h2>Central Brain execution traces</h2><span className="state-pill">Local metadata only</span></div><p className="muted">These traces record routing and workload metrics, not your message text or private record contents.</p>{(d.brainRuns || []).slice(0, 6).map(run => <div className="list-row" key={run.id}><div className="between"><b>{run.requestKind.replaceAll("-", " ")} · {run.complexity}</b><span className={`state-pill ${run.status === "completed" ? "good" : "warn"}`}>{run.status}</span></div><small>{run.managers.length} manager(s) · {run.agents.length} specialist(s) · {run.recordsRetrieved}/{run.recordsScanned} records retrieved · {run.durationMs} ms</small><small>{new Date(run.completedAt).toLocaleString()} · {Math.round(run.confidence * 100)}% routing confidence</small></div>)}{!(d.brainRuns || []).length && <p className="muted">Execution metrics will appear after your next Companion request.</p>}</div>
+            <div className="card"><div className="between"><h2>Recent coordinated findings</h2><span className="state-pill">Read-only oversight</span></div><Findings findings={d.findings.slice(0, 10)} />{!d.findings.length && <p className="muted">No findings have been recorded yet.</p>}</div>
+          </>}
+
+          {page === "agents" && <>
+            {head("Managers & Agents", "The internal workforce of Life-OS. Give instructions through AI Companion; this area is for visibility, health and permissions, not separate agent conversations.")}
+            <div className="between"><h2>Manager network</h2><span className="state-pill good">Central Brain coordinated</span></div>
+            <div className="manager-grid">{managerDashboard(managerCycle).map(item => <div className="manager-card" key={item.id}><b>{item.title}</b><small>{item.specialists.length} assigned specialists · {item.findings} current local finding(s)</small><small>Manager check: {item.firstStatus} · Central check: {item.centralStatus}</small><small>{item.note}</small></div>)}</div>
+            <div className="between"><h2>17 specialised agents</h2><span className="state-pill">Controlled access</span></div>
+            <div className="agent-toolbar"><label>Filter specialists<select value={agentArea} onChange={e => setAgentArea(e.target.value)}>{AGENT_AREAS.map(area => <option key={area}>{area}</option>)}</select></label><span className="muted">Select a specialist to inspect its scope.</span></div>
+            <div className="agent-grid">{AGENTS.filter(a => agentArea === "All" || a.area === agentArea).map(a => <button key={a.id} className={`agent-tile ${agent === a.id ? "selected" : ""}`} onClick={() => setAgent(a.id)}><span className="agent-symbol"><Bot size={18}/></span><span><b>{a.name}</b><small>{a.area}</small></span></button>)}</div>
+            {AGENTS.filter(a => a.id === agent).map(a => <div className="card agent-detail" key={a.id}><div className="between"><div><small className="eyebrow">{a.area.toUpperCase()} SPECIALIST</small><h2>{a.name}</h2></div><span className="agent-icon"><Bot size={23}/></span></div><p>{a.description}</p><p className="muted">This specialist is invoked only through Central Brain routing. Direct agent chat and unrestricted agent-to-agent access are disabled by design.</p><Findings findings={d.findings.filter(x => x.agentId === a.id)} /></div>)}
             <AutonomyCenter d={d} setData={setData} token={autonomyServiceActive && authSession ? authSession.access_token : ""} notify={setToast} />
           </>}
 
-          {page === "intelligence" && intelligenceView === "agents" && <>
-            {head("Specialist network", "All 17 specialists work through Central Brain. Select one to inspect or run a focused review.")}
-            <div className="agent-toolbar"><label>Filter specialists<select value={agentArea} onChange={e => setAgentArea(e.target.value)}>{AGENT_AREAS.map(area => <option key={area}>{area}</option>)}</select></label><button className="primary" onClick={() => run()}><Sparkles size={15}/> Run all agents</button></div>
-            <div className="agent-grid">{AGENTS.filter(a => agentArea === "All" || a.area === agentArea).map(a => <button key={a.id} className={`agent-tile ${agent === a.id ? "selected" : ""}`} onClick={() => setAgent(a.id)}><span className="agent-symbol"><Bot size={18}/></span><span><b>{a.name}</b><small>{a.area}</small></span></button>)}</div>
-            {AGENTS.filter(a => a.id === agent).map(a => <div className="card agent-detail" key={a.id}><div className="between"><div><small className="eyebrow">{a.area.toUpperCase()} SPECIALIST</small><h2>{a.name}</h2></div><span className="agent-icon"><Bot size={23}/></span></div><p>{a.description}</p><div className="actions"><button className="primary" onClick={() => run([a.id])}>Run local review</button><button className="secondary" disabled={!onlineActive || busy} onClick={() => send(`As my ${a.name} specialist, review only the records I have permitted and give your most useful recommendations.`, { agent: a.id })}>Ask online AI</button></div></div>)}
-            <Findings findings={d.findings.filter(x => x.agentId === agent)} />
+          {page === "life" && <>
+            <div className="section-tabs life-tabs">{LIFE_GROUPS.map(([id, label]) => <button key={id} className={lifeGroup === id ? "chosen" : ""} onClick={() => { setLifeGroup(id); setLifeView(LIFE_SUBVIEWS[id][0][0]); }}>{label}</button>)}</div>
+            <div className="section-tabs life-subtabs">{LIFE_SUBVIEWS[lifeGroup].map(([id, label]) => <button key={id} className={lifeView === id ? "chosen" : ""} onClick={() => setLifeView(id)}>{label}</button>)}</div>
           </>}
 
           {page === "life" && lifeView === "planner" && <>
@@ -1029,7 +1401,7 @@ export default function App() {
               </div>
               {!authSession && <p className="muted">Sign in before using encrypted cloud backup.</p>}
               {cloudStatus && <p className={cloudStatus.toLowerCase().includes("failed") || cloudStatus.toLowerCase().includes("not ") ? "form-error" : "form-message"} role="status">{cloudStatus}</p>}
-              <div className="row"><b>Clear local data</b><button className="danger" onClick={() => { if (confirm("Delete all LIFE OS data? Export a backup first.")) { clearData(); setData(initial); } }}><Trash2 size={14} /> Clear data</button></div>
+              <div className="row"><b>Clear local data</b><button className="danger" onClick={() => { if (confirm("Delete all LIFE OS data? Export a backup first.")) { clearData(); setEphemeralChats([]); setData(initial); } }}><Trash2 size={14} /> Clear data</button></div>
             </div>
             <h2>My Style</h2>
             <div className="card settings">
@@ -1051,13 +1423,35 @@ export default function App() {
                 {profileField("skin", "Skin type and concerns")}
               </div>
             </div>
-            <h2>Voice conversation</h2>
+            <h2>AI Companion voice studio</h2>
             <div className="card settings">
-              <p className="muted">On Android, Life-OS uses the native speech-recognition service when available. Automatic voice starts only after you enable it and grant microphone permission. The microphone is active only during a visible, explicitly enabled session; Android restrictions still apply when the app is backgrounded or closed.</p>
-              <Setting title="Start voice conversation automatically when Life-OS opens" detail="After you approve microphone access, Life-OS starts listening automatically when the app opens and remains visible. It does not secretly listen when closed." value={d.settings.voiceAutoStart === true} change={v => { void setAutomaticVoice(v); }} />
-              <Setting title="Speak the welcome briefing" detail="Read your opening update aloud when the app starts. This uses text-to-speech, not microphone access." value={d.settings.voiceAutoWelcome !== false} change={v => settings({ voiceAutoWelcome: v })} />
-              <div className="actions">{listening && <button className="secondary" onClick={toggleVoice}><MicOff size={14}/> Pause voice conversation</button>}<button className="secondary" onClick={() => setPage("intelligence")}>Open conversation</button></div>
+              <p className="muted">Voice input uses the Android speech-recognition service when available. Speech output uses the installed system text-to-speech engine. The microphone starts only after you explicitly start a session or enable automatic start. Background continuation is off by default and, when enabled, is shown by Android's ongoing microphone notification.</p>
+              <CompanionVoiceSettings
+                voices={supportedVoices}
+                languages={supportedVoiceLanguages}
+                settings={d.settings}
+                onChange={settings}
+                onAssignVoice={assignCompanionVoice}
+                onPreview={voice => void previewCompanionVoice(voice)}
+                onInstallVoices={() => void installSystemVoices()}
+                onRefresh={() => void refreshCompanionVoices()}
+                onStopPreview={() => void stopSpeechOutput()}
+                previewing={previewingVoice}
+                audioCapabilities={voiceAudioCapabilities}
+                onRefreshAudioCapabilities={() => void refreshVoiceAudioCapabilities()}
+              />
+              <div className="settings-divider" />
+              <Setting title="Start voice conversation automatically when Life-OS opens" detail="After you approve microphone access, Life-OS can start listening when the app opens and remains visible. It never secretly listens while closed." value={d.settings.voiceAutoStart === true} change={v => { void setAutomaticVoice(v); }} />
+              <Setting title="Speak a short welcome greeting" detail="Read only one short greeting. It is not added to conversation history." value={d.settings.voiceAutoWelcome !== false} change={v => settings({ voiceAutoWelcome: v })} />
+              <Setting title="Save voice transcripts to conversation history" detail="When off, spoken turns and their replies remain only in temporary on-screen memory for this app session. Audio recordings are never saved. Online requests may still be processed by your configured AI service when Online AI is enabled and your sharing settings allow it." value={d.settings.saveVoiceTranscripts !== false} change={v => settings({ saveVoiceTranscripts: v })} />
+              <Setting title="Continue an active voice session in the background" detail="When enabled, an explicitly started voice session may continue temporarily outside the app with an ongoing Android microphone notification and an End voice action. Android may still stop it." value={d.settings.voiceContinueWhenBackground === true} change={v => settings({ voiceContinueWhenBackground: v })} />
+              <div className="actions">{listening && <button className="secondary" onClick={toggleVoice}><MicOff size={14}/> Pause voice conversation</button>}{speaking && <button className="secondary" onClick={() => void stopSpeechOutput()}><Square size={14}/> Stop speech</button>}<button className="secondary" onClick={() => setPage("home")}>Open AI Companion</button></div>
             </div>
+            <h2>Accessibility & comfort</h2>
+            <div className="card settings">
+              <Setting title="Reduce motion" detail="Reduce or remove orb movement, pulsing and interface transitions for a calmer experience or improved accessibility." value={d.settings.reduceMotion === true} change={value => settings({ reduceMotion: value })} />
+            </div>
+            <p className="muted">Voice selection uses real system voices. Male/female voice profiles are assigned by preview because many TTS providers do not expose reliable gender metadata. Voice packs and supported languages depend on the device's installed speech engine.</p>
             <p className="muted">Data and backups are encrypted with your passphrase. The app locks after a minute in the background.</p>
           </>}
         </section>

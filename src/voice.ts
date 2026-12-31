@@ -28,13 +28,17 @@ type RecognitionLike = {
   onend: (() => void) | null;
   onspeechstart: (() => void) | null;
   onspeechend: (() => void) | null;
+  onsoundstart: (() => void) | null;
+  onsoundend: (() => void) | null;
   start: () => void; stop: () => void; abort: () => void;
 };
 type RecognitionConstructor = new () => RecognitionLike;
 
 export type VoiceSessionHandlers = {
   onText: (text: string, detectedLanguage: string) => void;
+  onPartialText?: (text: string, detectedLanguage: string) => void;
   onSpeechStart?: () => void;
+  onAudioLevel?: (level: number) => void;
   onLanguage?: (language: string) => void;
   onError: (message: string) => void;
   onEnd?: () => void;
@@ -53,32 +57,50 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
         if (stopped) return;
         if (!isFinal) {
           if (text && text !== lastPartial) { lastPartial = text; handlers.onSpeechStart?.(); }
+          if (text) handlers.onPartialText?.(text, detected);
           return;
         }
         const value = text.trim();
         lastPartial = "";
+        handlers.onPartialText?.("", detected);
         if (!value) return;
         if (/^(auto|auto detect)$/i.test(preferredLanguage.trim())) detected = detectSpeechLanguage(value, detected);
         handlers.onLanguage?.(detected);
         handlers.onText(value, detected);
       },
-      onSpeechStart: () => handlers.onSpeechStart?.(),
+      onSpeechStart: () => { handlers.onSpeechStart?.(); handlers.onAudioLevel?.(0.72); },
+      onAudioLevel: level => handlers.onAudioLevel?.(level),
+      onSessionStopped: () => {
+        if (stopped) return;
+        stopped = true;
+        nativeStop?.();
+        handlers.onAudioLevel?.(0);
+        handlers.onEnd?.();
+      },
       onError: (message, fatal) => {
         if (stopped) return;
         handlers.onError(message);
-        if (fatal) { stopped = true; nativeStop?.(); handlers.onEnd?.(); }
+        if (fatal) { stopped = true; nativeStop?.(); handlers.onAudioLevel?.(0); handlers.onEnd?.(); }
       },
-    }).then(stop => { if (stopped) stop(); else nativeStop = stop; }).catch(error => { if (!stopped) handlers.onError(error instanceof Error ? error.message : "Android speech recognition failed."); });
+    }).then(stop => { if (stopped) stop(); else nativeStop = stop; }).catch(error => {
+      if (stopped) return;
+      stopped = true;
+      handlers.onAudioLevel?.(0);
+      handlers.onError(error instanceof Error ? error.message : "Android speech recognition failed.");
+      handlers.onEnd?.();
+    });
     return () => { if (stopped) return; stopped = true; nativeStop?.(); handlers.onEnd?.(); };
   }
 
   const w = window as Window & { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor };
   const Recognition = w.SpeechRecognition || w.webkitSpeechRecognition;
   if (!Recognition) {
+    handlers.onAudioLevel?.(0);
     handlers.onError("Speech recognition is unavailable in this browser. Use a supported Android speech service or type your message.");
+    handlers.onEnd?.();
     return () => {};
   }
-  let stopped = false, starting = false;
+  let stopped = false, starting = false, endNotified = false;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
   let pending = "";
@@ -86,34 +108,91 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
   const automatic = /^(auto|auto detect)$/i.test(preferredLanguage.trim());
   let recognition: RecognitionLike | null = null;
   const clearTurn = () => { if (turnTimer) clearTimeout(turnTimer); turnTimer = undefined; };
-  const finishTurn = () => { clearTurn(); const text = pending.trim(); pending = ""; if (text && !stopped) handlers.onText(text, detected); };
+  const clearRestart = () => { if (restartTimer) clearTimeout(restartTimer); restartTimer = undefined; };
+  const notifyEnd = () => {
+    if (endNotified) return;
+    endNotified = true;
+    handlers.onEnd?.();
+  };
+  const stopLifecycle = () => {
+    if (!stopped) stopped = true;
+    clearTurn();
+    clearRestart();
+    handlers.onAudioLevel?.(0);
+    try { recognition?.abort(); } catch { /* recognizer may already have ended */ }
+    notifyEnd();
+  };
+  const finishTurn = () => {
+    clearTurn();
+    const text = pending.trim();
+    pending = "";
+    handlers.onPartialText?.("", detected);
+    handlers.onAudioLevel?.(0);
+    if (text && !stopped) handlers.onText(text, detected);
+  };
   const begin = () => {
     if (stopped || starting) return;
     starting = true;
-    const current = new Recognition(); recognition = current; current.lang = detected;
-    current.continuous = true; current.interimResults = true; current.maxAlternatives = 1;
-    current.onspeechstart = () => handlers.onSpeechStart?.();
-    current.onspeechend = () => { if (pending.trim()) { clearTurn(); turnTimer = setTimeout(finishTurn, silenceMs); } };
+    const current = new Recognition();
+    recognition = current;
+    current.lang = detected;
+    current.continuous = true;
+    current.interimResults = true;
+    current.maxAlternatives = 1;
+    current.onspeechstart = () => { handlers.onSpeechStart?.(); handlers.onAudioLevel?.(0.72); };
+    current.onspeechend = () => {
+      handlers.onAudioLevel?.(0);
+      if (pending.trim()) { clearTurn(); turnTimer = setTimeout(finishTurn, silenceMs); }
+    };
+    current.onsoundstart = () => handlers.onAudioLevel?.(0.48);
+    current.onsoundend = () => handlers.onAudioLevel?.(0);
     current.onresult = event => {
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i]; const phrase = result?.[0]?.transcript || "";
+        const result = event.results[i];
+        const phrase = result?.[0]?.transcript || "";
         if (result?.isFinal) pending += `${phrase} `; else interim += phrase;
       }
       const sample = `${pending} ${interim}`.trim();
-      if (automatic && sample) { const nextLanguage = detectSpeechLanguage(sample, detected); if (nextLanguage !== detected) { detected = nextLanguage; handlers.onLanguage?.(detected); } }
+      if (automatic && sample) {
+        const nextLanguage = detectSpeechLanguage(sample, detected);
+        if (nextLanguage !== detected) { detected = nextLanguage; handlers.onLanguage?.(detected); }
+      }
+      handlers.onPartialText?.(sample, detected);
       if (pending.trim()) { clearTurn(); turnTimer = setTimeout(finishTurn, silenceMs); }
     };
     current.onerror = event => {
       if (stopped) return;
-      if (event?.error === "not-allowed" || event?.error === "service-not-allowed") { stopped = true; handlers.onError("Microphone permission was denied. Allow microphone access in Settings and retry."); }
-      else if (event?.error !== "no-speech" && event?.error !== "aborted") handlers.onError(`Voice recognition issue: ${event?.error || "unknown error"}. Reconnecting…`);
+      if (event?.error === "not-allowed" || event?.error === "service-not-allowed") {
+        stopLifecycle();
+        handlers.onError("Microphone permission was denied. Allow microphone access in Settings and retry.");
+      } else if (event?.error !== "no-speech" && event?.error !== "aborted") {
+        handlers.onAudioLevel?.(0);
+        handlers.onError(`Voice recognition issue: ${event?.error || "unknown error"}. Reconnecting…`);
+      }
     };
-    current.onend = () => { starting = false; if (pending.trim()) finishTurn(); if (!stopped) restartTimer = setTimeout(begin, 300); else handlers.onEnd?.(); };
-    try { current.start(); } catch { starting = false; if (!stopped) restartTimer = setTimeout(begin, 700); }
+    current.onend = () => {
+      starting = false;
+      if (pending.trim() && !stopped) finishTurn();
+      if (!stopped) restartTimer = setTimeout(begin, 300);
+      else notifyEnd();
+    };
+    try { current.start(); }
+    catch {
+      starting = false;
+      if (!stopped) restartTimer = setTimeout(begin, 700);
+    }
   };
   begin();
-  return () => { if (stopped) return; stopped = true; clearTurn(); if (restartTimer) clearTimeout(restartTimer); try { recognition?.stop(); } catch { /* already stopped */ } handlers.onEnd?.(); };
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearTurn();
+    clearRestart();
+    handlers.onAudioLevel?.(0);
+    try { recognition?.stop(); } catch { /* recognition may already be stopped */ }
+    notifyEnd();
+  };
 }
 
 export function startVoiceCapture(onText: (text: string) => void, onError: (message: string) => void, onEnd: () => void, preferredLanguage?: string): () => void {
