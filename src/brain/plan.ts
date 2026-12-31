@@ -35,7 +35,11 @@ export function planCentralRequest(data: Data, message: string, enabledGroups: G
     : complexity === "quick"
       ? { maxRecords: 6, maxCharacters: 3000, historyTurns: 4 }
       : { maxRecords: 14, maxCharacters: 7600, historyTurns: 6 };
-  const retrieval = retrievePermittedRecords(data, permittedGroups, message, { maxRecords: limits.maxRecords, maxCharacters: limits.maxCharacters });
+  // Enrich retrieval with the selected specialists’ declared domain vocabulary. This
+  // helps match natural-language requests (for example, “study timetable”) to
+  // relevant saved records whose titles use related terms (for example, “revise”).
+  const retrievalQuery = [message, ...selectedProfiles.map(profile => profile.description)].join(" ");
+  const retrieval = retrievePermittedRecords(data, permittedGroups, retrievalQuery, { maxRecords: limits.maxRecords, maxCharacters: limits.maxCharacters });
   const subtasks: BrainSubtask[] = selectedManagers.map((managerId, index) => {
     const manager = getManagerProfile(managerId);
     const agentIds = manager.agentIds.filter(agentId => selectedAgents.includes(agentId));

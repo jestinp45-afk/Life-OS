@@ -2,7 +2,7 @@ import type { Data, Group } from "../types";
 import type { RetrievedRecord, RetrievalPacket } from "./types";
 
 const STOP = new Set(["the", "and", "for", "with", "from", "that", "this", "have", "has", "your", "you", "are", "was", "were", "will", "can", "could", "would", "should", "about", "what", "when", "where", "which", "who", "how", "please", "help", "tell", "me", "my", "our", "into", "out", "make", "made", "want", "need", "like", "just", "some", "any", "all", "not", "but", "then", "than"]);
-const tokens = (value: string) => (String(value || "").toLowerCase().match(/[a-z0-9]{2,}|[\u0D00-\u0D7F]{2,}|[\u0B80-\u0BFF]{2,}|[\u0C00-\u0C7F]{2,}/g) || []).filter(token => !STOP.has(token));
+const tokens = (value: string) => (String(value || "").toLowerCase().match(/[a-z0-9]{2,}|[\u0D00-\u0D7F]{2,}|[\u0B80-\u0BFF]{2,}|[\u0C00-\u0C7F]{2,}/g) || []).map(token => ({ revision: "revise", revisions: "revise", revising: "revise", assignments: "assignment", timetables: "timetable" } as Record<string, string>)[token] || token).filter(token => !STOP.has(token));
 const cut = (value: unknown, limit = 260) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
 const safeDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined;
 
