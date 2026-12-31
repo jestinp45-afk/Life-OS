@@ -1,19 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { initial, AGENTS } from "../src/data";
 import { today } from "../src/dates";
-import { runAssistantManagers, buildOpeningBrief, managerDashboard } from "../src/managers";
+import { runAssistantManagers, buildOpeningBrief, managerDashboard, MANAGER_REGISTRY } from "../src/managers";
 import { reviewEvidenceAtManager } from "../src/agents/knowledge";
 
 describe("Phase 1 conversation-first intelligence", () => {
-  it("coordinates the four managers using all existing specialist agents", () => {
+  it("coordinates ten scoped managers using all existing specialist agents", () => {
     const cycle = runAssistantManagers(initial);
-    expect(cycle.reports.map(report => report.manager)).toEqual([
-      "daily-life", "information", "communication", "progress-finance",
-    ]);
+    expect(cycle.reports.map(report => report.manager)).toEqual(MANAGER_REGISTRY.map(manager => manager.id));
     const coordinated = new Set(cycle.reports.flatMap(report => report.specialistIds));
     expect(coordinated.size).toBe(AGENTS.length);
     expect([...coordinated].sort()).toEqual(AGENTS.map(agent => agent.id).sort());
-    expect(managerDashboard(cycle)).toHaveLength(4);
+    expect(managerDashboard(cycle)).toHaveLength(10);
   });
 
   it("does not call unconfigured external research verified", () => {
