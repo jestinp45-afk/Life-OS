@@ -180,6 +180,8 @@ export function buildOpeningBrief(data: Data, cycle: ManagerCycle, now = new Dat
   if (overdue.length) lines.push(`${overdue.length} commitment${overdue.length === 1 ? " is" : "s are"} overdue: ${overdue.slice(0, 3).map(item => item.title).join(", ")}.`);
   if (dueToday.length) lines.push(`You have ${dueToday.length} commitment${dueToday.length === 1 ? "" : "s"} today: ${dueToday.slice(0, 3).map(item => `${item.title}${item.time ? ` at ${item.time}` : ""}`).join(", ")}.`);
   if (studyItems.length) lines.push(`${studyItems.length} study or college item${studyItems.length === 1 ? " needs" : "s need"} attention this week.`);
+  const activeMedications = (data.medications || []).filter(item => item.active !== false);
+  if (activeMedications.length) lines.push(`${activeMedications.length} medication reminder${activeMedications.length === 1 ? " is" : "s are"} saved. Follow the schedule and instructions provided by your healthcare professional.`);
   if (data.autonomyPreferences?.enabled) {
     const recent = (data.autonomyAlerts || []).filter(item => Date.now() - Date.parse(item.createdAt) <= 14 * 86400000).slice(0, 8);
     const checked = recent.filter(item => item.managerStatus === "verified" && item.centralStatus === "verified").length;
