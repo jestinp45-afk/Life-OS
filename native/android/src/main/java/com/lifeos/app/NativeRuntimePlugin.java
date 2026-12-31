@@ -388,6 +388,37 @@ public class NativeRuntimePlugin extends Plugin {
         call.resolve(new JSObject().put("scheduled", true));
     }
 
+
+    @PluginMethod
+    public void configureAutonomySync(PluginCall call) {
+        String workerUrl = call.getString("workerUrl", "").replaceAll("/+$", "");
+        String monitorToken = call.getString("monitorToken", "");
+        if (!workerUrl.startsWith("https://") || monitorToken.length() < 80) {
+            call.reject("A valid HTTPS Worker URL and scoped background monitor token are required."); return;
+        }
+        try {
+            org.json.JSONObject config = new org.json.JSONObject();
+            config.put("workerUrl", workerUrl); config.put("monitorToken", monitorToken);
+            String encrypted = AutonomySyncCrypto.encrypt(config.toString());
+            getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE)
+                .edit().putString("encrypted_config", encrypted).apply();
+            Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true).build();
+            PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(AutonomySyncWorker.class, 6, TimeUnit.HOURS)
+                .setConstraints(constraints).build();
+            WorkManager.getInstance(getContext()).enqueueUniquePeriodicWork("life-os-autonomy-alert-sync", ExistingPeriodicWorkPolicy.REPLACE, request);
+            call.resolve(new JSObject().put("scheduled", true).put("intervalHours", 6).put("security", "Android Keystore encrypted, read-only alerts token"));
+        } catch (Exception error) { call.reject("Could not securely configure background intelligence sync.", error); }
+    }
+
+    @PluginMethod
+    public void stopAutonomySync(PluginCall call) {
+        WorkManager.getInstance(getContext()).cancelUniqueWork("life-os-autonomy-alert-sync");
+        getContext().getSharedPreferences("life_os_autonomy_sync", Context.MODE_PRIVATE).edit().clear().apply();
+        call.resolve();
+    }
+
     @PluginMethod
     public void getNetworkState(PluginCall call) {
         boolean connected = false; String type = "none";
