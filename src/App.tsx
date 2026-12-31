@@ -45,7 +45,7 @@ import { discoverCompanionVoices, resolveOutputLanguage, selectedVoiceIndex, set
 import type { VoiceAudioCapabilities } from "./voiceAudio";
 import { outputActivityFromSpeechProgress, shouldStopVoiceOnBackground } from "./voiceAudio";
 
-const icons: any = { home: Sparkles, intelligence: BrainCircuit, agents: Bot, settings: Settings };
+const icons: any = { home: Sparkles, life: LayoutDashboard, intelligence: BrainCircuit, agents: Bot, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
 
 const LIFE_GROUPS: [string, string][] = [
