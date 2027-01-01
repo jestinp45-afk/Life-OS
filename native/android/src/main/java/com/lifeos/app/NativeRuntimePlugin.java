@@ -2,6 +2,9 @@ package com.lifeos.app;
 
 import android.Manifest;
 import android.app.AlarmManager;
+import android.app.AppOpsManager;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
@@ -23,6 +26,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -40,6 +44,7 @@ import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -75,12 +80,18 @@ public class NativeRuntimePlugin extends Plugin {
                 mainHandler.post(() -> {
                     speechRecognitionActive = false;
                     stopRecognizerInternal();
-                    notifyListeners("voiceSessionStopped", new JSObject().put("reason", "The Android voice session was ended from its foreground notification or because the app task was removed."));
+                    if (intent != null && VoiceForegroundService.ACTION_APP_SESSION_PAUSED.equals(intent.getAction())) {
+                        notifyListeners("voiceSessionPaused", new JSObject().put("reason", "Voice was paused from the Android foreground notification."));
+                    } else {
+                        notifyListeners("voiceSessionStopped", new JSObject().put("reason", "The Android voice session was ended from its foreground notification or because the app task was removed."));
+                    }
                 });
             }
         };
         try {
-            IntentFilter filter = new IntentFilter(VoiceForegroundService.ACTION_APP_SESSION_STOPPED);
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(VoiceForegroundService.ACTION_APP_SESSION_STOPPED);
+            filter.addAction(VoiceForegroundService.ACTION_APP_SESSION_PAUSED);
             ContextCompat.registerReceiver(getContext(), voiceSessionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
         } catch (Exception ignored) { voiceSessionReceiver = null; }
     }
@@ -96,6 +107,40 @@ public class NativeRuntimePlugin extends Plugin {
     public void requestPermission(PluginCall call) {
         String permission = call.getString("permission", "");
         PermissionInfo info = permissionInfo(permission);
+        if ("usage-stats".equals(permission)) {
+            try {
+                getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested_usage-stats", true).apply();
+                Intent intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                resolvePermission(call, new PermissionInfo(null, hasUsageStatsAccess() ? "granted" : "denied", true,
+                    "Android Usage Access settings opened. Enable Life-OS, return to the app and refresh. Access is used only to calculate app-usage duration and frequency."));
+            } catch (Exception error) { call.reject("Could not open Android Usage Access settings.", error); }
+            return;
+        }
+        if ("health-connect".equals(permission)) {
+            try {
+                getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested_health-connect", true).apply();
+                if (!isHealthConnectAvailable()) {
+                    call.resolve(permissionResult(new PermissionInfo(null, "unavailable", false, "Health Connect is not installed or available on this device. Install or enable Android Health Connect, then refresh.")));
+                    return;
+                }
+                Intent intent = new Intent("androidx.health.ACTION_HEALTH_CONNECT_SETTINGS");
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+                    intent = getContext().getPackageManager().getLaunchIntentForPackage("com.google.android.apps.healthdata");
+                    if (intent == null) {
+                        call.resolve(permissionResult(new PermissionInfo(null, "unavailable", false, "Health Connect is installed but its settings activity could not be opened on this Android version.")));
+                        return;
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                }
+                getContext().startActivity(intent);
+                resolvePermission(call, new PermissionInfo(null, "available", true,
+                    "Health Connect settings opened. Use App permissions / Manage access to choose data categories for Life-OS. Phase 1 provides the settings handoff; the Phase 2 SDK adapter will request and inspect each category grant."));
+            } catch (Exception error) { call.reject("Could not open Health Connect permissions.", error); }
+            return;
+        }
         if (info.alias == null) { resolvePermission(call, info); return; }
         if ("granted".equals(info.status)) { resolvePermission(call, info); return; }
         SharedPreferences preferences = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -120,7 +165,43 @@ public class NativeRuntimePlugin extends Plugin {
         }
     }
 
+    private boolean hasUsageStatsAccess() {
+        try {
+            AppOpsManager appOps = (AppOpsManager) getContext().getSystemService(Context.APP_OPS_SERVICE);
+            return appOps != null && appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), getContext().getPackageName()) == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception ignored) { return false; }
+    }
+
+    private boolean isHealthConnectAvailable() {
+        PackageManager pm = getContext().getPackageManager();
+        try { pm.getApplicationInfo("com.google.android.apps.healthdata", 0); return true; }
+        catch (PackageManager.NameNotFoundException ignored) { }
+        try { pm.getApplicationInfo("com.android.healthconnect.controller", 0); return true; }
+        catch (PackageManager.NameNotFoundException ignored) { }
+        return pm.resolveActivity(new Intent("androidx.health.ACTION_HEALTH_CONNECT_SETTINGS"), PackageManager.MATCH_DEFAULT_ONLY) != null;
+    }
+
+    private JSObject permissionResult(PermissionInfo info) {
+        JSObject result = new JSObject();
+        result.put("status", info.status);
+        result.put("canAskAgain", info.canAskAgain);
+        result.put("explanation", info.explanation);
+        return result;
+    }
+
     private PermissionInfo permissionInfo(String permission) {
+        if ("usage-stats".equals(permission)) {
+            boolean granted = hasUsageStatsAccess();
+            boolean requested = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("requested_usage-stats", false);
+            return new PermissionInfo(null, granted ? "granted" : requested ? "denied" : "not-requested", true,
+                granted ? "Usage Access is enabled. Life-OS can read app foreground-duration summaries; it does not read screen contents or notification contents." : "Usage Access is a special Android setting. Enable Life-OS under Settings → Usage Access, then return and refresh.");
+        }
+        if ("health-connect".equals(permission)) {
+            boolean available = isHealthConnectAvailable();
+            boolean requested = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("requested_health-connect", false);
+            return new PermissionInfo(null, !available ? "unavailable" : requested ? "available" : "not-requested", available,
+                available ? "Health Connect is available. Data-category grants must be checked through the Health Connect SDK before records can be read; use Manage access to open its permission screen." : "Health Connect provider is not available on this device.");
+        }
         if (!"microphone".equals(permission) && !"location".equals(permission) && !"notifications".equals(permission)) {
             return new PermissionInfo(null, "unavailable", false, "This Android permission is not supported by this build.");
         }
@@ -165,11 +246,68 @@ public class NativeRuntimePlugin extends Plugin {
     }
 
     private void resolvePermission(PluginCall call, PermissionInfo info) {
-        JSObject result = new JSObject();
-        result.put("status", info.status);
-        result.put("canAskAgain", info.canAskAgain);
-        result.put("explanation", info.explanation);
-        call.resolve(result);
+        call.resolve(permissionResult(info));
+    }
+
+    @PluginMethod
+    public void getDigitalWellbeingUsage(PluginCall call) {
+        if (!hasUsageStatsAccess()) {
+            call.reject("Usage Access is not granted. Enable Life-OS in Android Settings → Usage Access first.");
+            return;
+        }
+        int days = Math.max(1, Math.min(30, call.getInt("days", 7)));
+        long end = System.currentTimeMillis();
+        long start = end - TimeUnit.DAYS.toMillis(days);
+        UsageStatsManager manager = (UsageStatsManager) getContext().getSystemService(Context.USAGE_STATS_SERVICE);
+        if (manager == null) { call.reject("Android UsageStatsManager is unavailable."); return; }
+        try {
+            List<UsageStats> stats = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end);
+            java.util.Map<String, long[]> totals = new java.util.HashMap<>();
+            if (stats != null) for (UsageStats row : stats) {
+                String packageName = row.getPackageName();
+                if (packageName == null || packageName.equals(getContext().getPackageName())) continue;
+                long[] value = totals.computeIfAbsent(packageName, key -> new long[2]);
+                value[0] += Math.max(0L, row.getTotalTimeInForeground());
+                value[1] = Math.max(value[1], row.getLastTimeUsed());
+            }
+            List<java.util.Map.Entry<String, long[]>> sorted = new ArrayList<>(totals.entrySet());
+            sorted.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
+            JSArray apps = new JSArray();
+            long totalForeground = 0L;
+            int included = 0;
+            PackageManager pm = getContext().getPackageManager();
+            for (java.util.Map.Entry<String, long[]> entry : sorted) {
+                long foreground = entry.getValue()[0];
+                if (foreground <= 0 || included >= 50) continue;
+                totalForeground += foreground;
+                String label = entry.getKey();
+                try {
+                    android.content.pm.ApplicationInfo app = pm.getApplicationInfo(entry.getKey(), 0);
+                    label = String.valueOf(pm.getApplicationLabel(app));
+                } catch (PackageManager.NameNotFoundException ignored) { }
+                JSObject app = new JSObject();
+                app.put("packageName", entry.getKey());
+                app.put("appName", label);
+                app.put("foregroundMs", foreground);
+                app.put("lastUsedAt", entry.getValue()[1]);
+                apps.put(app);
+                included++;
+            }
+            JSObject result = new JSObject();
+            result.put("days", days);
+            result.put("periodStart", start);
+            result.put("periodEnd", end);
+            result.put("totalForegroundMs", totalForeground);
+            result.put("apps", apps);
+            result.put("appCount", included);
+            result.put("source", "Android UsageStatsManager");
+            result.put("limitations", "Foreground duration summaries only. Android may aggregate or omit some usage records; screen contents, keystrokes and notification contents are not collected.");
+            call.resolve(result);
+        } catch (SecurityException error) {
+            call.reject("Android denied UsageStatsManager access. Recheck Usage Access settings.", error);
+        } catch (Exception error) {
+            call.reject("Could not read Android app-usage summaries.", error);
+        }
     }
 
     @PluginMethod
@@ -324,6 +462,20 @@ public class NativeRuntimePlugin extends Plugin {
         mainHandler.post(this::stopRecognizerInternal);
         getContext().stopService(new Intent(getContext(), VoiceForegroundService.class));
         call.resolve();
+    }
+
+    @PluginMethod
+    public void pauseVoiceSession(PluginCall call) {
+        speechRecognitionActive = false;
+        mainHandler.post(this::stopRecognizerInternal);
+        try {
+            Intent intent = new Intent(getContext(), VoiceForegroundService.class);
+            intent.setAction(VoiceForegroundService.ACTION_PAUSE);
+            getContext().startService(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Android could not pause the visible voice session.", error);
+        }
     }
 
     @PluginMethod

@@ -21,9 +21,12 @@ import androidx.core.app.NotificationCompat;
 public class VoiceForegroundService extends Service {
     public static final String ACTION_START = "com.lifeos.app.voice.START";
     public static final String ACTION_STOP = "com.lifeos.app.voice.STOP";
+    public static final String ACTION_PAUSE = "com.lifeos.app.voice.PAUSE";
     public static final String ACTION_APP_SESSION_STOPPED = "com.lifeos.app.voice.SESSION_STOPPED";
+    public static final String ACTION_APP_SESSION_PAUSED = "com.lifeos.app.voice.SESSION_PAUSED";
     private static final String CHANNEL_ID = "life_os_active_voice";
     private static final int NOTIFICATION_ID = 74120;
+    private boolean paused = false;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -45,19 +48,30 @@ public class VoiceForegroundService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_PAUSE.equals(action)) {
+            paused = true;
+            signalAppVoicePaused();
+            updateForegroundNotification();
+            return START_NOT_STICKY;
+        }
 
         // This is invoked only after the user explicitly starts voice while the
         // activity is visible. Android 14+ requires the microphone service type.
-        Notification notification = buildNotification();
+        paused = false;
+        updateForegroundNotification();
+        return START_NOT_STICKY; // Never restart microphone access without fresh user action.
+    }
+
+    private void updateForegroundNotification() {
+        Notification notification = buildNotification(paused);
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
-        return START_NOT_STICKY; // Never restart microphone access without fresh user action.
     }
 
-    private Notification buildNotification() {
+    private Notification buildNotification(boolean isPaused) {
         Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
         PendingIntent content = open == null ? null : PendingIntent.getActivity(this, 74121, open,
             PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
@@ -65,12 +79,20 @@ public class VoiceForegroundService extends Service {
         stop.setAction(ACTION_STOP);
         PendingIntent stopAction = PendingIntent.getService(this, 74122, stop,
             PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("LIFE OS voice session active")
-            .setContentText("Microphone is active for your conversation. Use End voice to stop it.")
-            .setContentIntent(content)
-            .addAction(new NotificationCompat.Action(android.R.drawable.ic_media_pause, "End voice", stopAction))
+            .setContentTitle(isPaused ? "LIFE OS voice conversation paused" : "LIFE OS voice session active")
+            .setContentText(isPaused ? "Microphone is paused. Open Life-OS to resume your conversation." : "Microphone is active for your conversation. Pause or end it here.")
+            .setContentIntent(content);
+        if (!isPaused) {
+            Intent pause = new Intent(this, VoiceForegroundService.class);
+            pause.setAction(ACTION_PAUSE);
+            PendingIntent pauseAction = PendingIntent.getService(this, 74123, pause,
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+            builder.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_pause, "Pause", pauseAction));
+        }
+        return builder
+            .addAction(new NotificationCompat.Action(android.R.drawable.ic_menu_close_clear_cancel, "End voice", stopAction))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -79,6 +101,12 @@ public class VoiceForegroundService extends Service {
 
     private void signalAppVoiceStop() {
         Intent signal = new Intent(ACTION_APP_SESSION_STOPPED);
+        signal.setPackage(getPackageName());
+        sendBroadcast(signal);
+    }
+
+    private void signalAppVoicePaused() {
+        Intent signal = new Intent(ACTION_APP_SESSION_PAUSED);
         signal.setPackage(getPackageName());
         sendBroadcast(signal);
     }
