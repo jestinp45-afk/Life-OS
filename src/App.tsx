@@ -25,13 +25,14 @@ import { getWeather, getWeatherForCity } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
-import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, scheduleNativeBackgroundMaintenance, configureNativeAutonomySync, stopNativeAutonomySync, getVoiceAudioCapabilities, isNativeAndroid, type PermissionName } from "./nativeRuntime";
+import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, pauseNativeVoiceSession, addNativeVoiceSessionListener, scheduleNativeBackgroundMaintenance, configureNativeAutonomySync, stopNativeAutonomySync, getVoiceAudioCapabilities, isNativeAndroid, type PermissionName } from "./nativeRuntime";
 import PermissionCenter from "./PermissionCenter";
 import { runAssistantManagers, buildManagerReviewSummary, managerDashboard, type ManagerCycle } from "./managers";
 import LifeModules from "./LifeModules";
 import AutonomousManagement from "./AutonomousManagement";
 import SocialMedia from "./SocialMedia";
 import AutonomyCenter from "./AutonomyCenter";
+import ResearchCenter from "./ResearchCenter";
 import GlobalOpportunities from "./GlobalOpportunities";
 import { getAutonomyDeviceToken, getAutonomyPreferences, getAutonomyAlerts, saveAutonomyPreferences, runAutonomyNow } from "./autonomyService";
 import { askOnline } from "./agents/online";
@@ -40,6 +41,7 @@ import { opportunityReminderTime } from "./opportunityUtils";
 import { hasAuthConfiguration, initAuth, signInWithEmail, signOutAccount, signUpWithEmail, subscribeToAuthChanges, getAuthSession, type AuthSession } from "./auth";
 import { uploadEncryptedCloudBackup, restoreEncryptedCloudBackup } from "./cloudSync";
 import CompanionOrb from "./CompanionOrb";
+import CompanionDailyBrief from "./CompanionDailyBrief";
 import CompanionVoiceSettings from "./CompanionVoiceSettings";
 import { discoverCompanionVoices, resolveOutputLanguage, selectedVoiceIndex, setVoiceProfile, type CompanionVoice } from "./companionVoice";
 import type { VoiceAudioCapabilities } from "./voiceAudio";
@@ -109,6 +111,9 @@ export default function App() {
   const [supportedVoiceLanguages, setSupportedVoiceLanguages] = useState<string[]>([]);
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const [speakingText, setSpeakingText] = useState("");
+  const speakingTextRef = useRef("");
+  const [voicePaused, setVoicePaused] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
   const [speechPosition, setSpeechPosition] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [voiceInputLevel, setVoiceInputLevel] = useState(0);
@@ -124,20 +129,24 @@ export default function App() {
   const autoVoiceAttemptedRef = useRef(false);
   const startupPermissionFlowRef = useRef(false);
   const startupMicrophoneGrantedRef = useRef(false);
+  const startupMicrophoneAutoStartRef = useRef(false);
+  const startupSpecialPermissionAwaitingRef = useRef(false);
   const startupPermissionQueueRef = useRef<Array<{ permission: PermissionName; source: "startup" }>>([]);
   const voiceActiveRef = useRef(false);
+  const voicePauseRequestedRef = useRef(false);
   const voiceLanguageRef = useRef("en-IN");
   const busyRef = useRef(false);
   const voiceQueueRef = useRef<string[]>([]);
   const voiceSendRef = useRef<(text: string, language: string) => void>(() => {});
-  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); if (!active) { setSpeaking(false); setLiveTranscript(""); setVoiceInputLevel(0); setVoiceOutputLevel(0); } };
+  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); if (active) { setVoicePaused(false); setVoiceError(""); } if (!active) { setSpeaking(false); setLiveTranscript(""); setVoiceInputLevel(0); setVoiceOutputLevel(0); } };
   const intelligence = buildPersonalIntelligence(d);
   const proactiveDashboard = buildProactiveDashboard(d);
   const activeNavPage = page === "life" || page === "insights" ? "home" : page;
   const pageTitle = page === "home" ? "AI Companion" : page === "intelligence" ? "Central Brain" : page === "agents" ? "Managers & Agents" : page === "life" ? "Personal workspace" : page === "insights" ? "Progress & insights" : "Settings";
-  const companionOrbState = speaking ? "responding" : busy ? "thinking" : listening ? "listening" : "idle";
-  const companionOrbLabel = speaking ? "Responding" : busy ? "Thinking through your request" : listening ? "Listening for your voice" : "Ready when you are";
-  const companionOrbLevel = speaking ? (voiceOutputLevel || outputActivityFromSpeechProgress(speechPosition, speakingText.length)) : listening ? voiceInputLevel : busy ? 0.42 : 0.16;
+  const companionOrbState = voiceError && !listening ? "error" : voicePaused && !listening ? "paused" : speaking ? "responding" : busy ? "thinking" : listening ? "listening" : "idle";
+  const companionOrbLabel = voiceError && !listening ? "Voice needs attention" : voicePaused && !listening ? "Voice paused · tap to resume" : speaking ? "Responding" : busy ? "Thinking through your request" : listening ? "Listening for your voice" : "Ready when you are";
+  const companionOrbLevel = speaking ? (voiceOutputLevel || outputActivityFromSpeechProgress(speechPosition, speakingText.length)) : listening ? voiceInputLevel : busy ? 0.42 : voicePaused ? 0.08 : 0.16;
+  const dailyBrief = proactiveDashboard.brief;
   const activeConversationId = d.settings.activeConversationId || d.conversations?.[0]?.id || "main-conversation";
   const activeChats = [...d.chats.filter(message => (message.conversationId || "legacy-conversation") === activeConversationId), ...ephemeralChats.filter(message => message.conversationId === activeConversationId)].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const orderedConversations = [...(d.conversations || [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -218,7 +227,9 @@ export default function App() {
       if (!active) return;
       const position = Math.max(0, event.end || event.start || 0);
       setSpeechPosition(position);
-      setVoiceOutputLevel(Math.min(1, Math.max(0.25, 0.32 + Math.max(0, (event.end || 0) - (event.start || 0)) / 14)));
+      const progressLevel = outputActivityFromSpeechProgress(position, speakingTextRef.current.length);
+      const rangePulse = Math.min(0.16, Math.max(0, (event.end || 0) - (event.start || 0)) / 80);
+      setVoiceOutputLevel(Math.min(1, progressLevel + rangePulse));
     }).then(value => { if (active) handle = value; else void value.remove(); }).catch(() => {});
     return () => { active = false; if (handle) void handle.remove(); };
   }, []);
@@ -442,10 +453,17 @@ export default function App() {
     setPreviewingVoice(false);
     setSpeechPosition(0);
     setVoiceOutputLevel(0);
+    window.setTimeout(() => {
+      if (voiceActiveRef.current && !busyRef.current) {
+        const next = voiceQueueRef.current.shift();
+        if (next) voiceSendRef.current(next, voiceLanguageRef.current);
+      }
+    }, 0);
   };
   const speakText = async (text: string) => {
     const token = ++speechPlaybackTokenRef.current;
     setSpeakingText(text);
+    speakingTextRef.current = text;
     setSpeechPosition(0);
     setVoiceOutputLevel(0.42);
     setSpeaking(true);
@@ -479,7 +497,13 @@ export default function App() {
     } catch {
       if (token === speechPlaybackTokenRef.current) setToast("Voice playback is unavailable. Check the installed TTS engine and language pack.");
     } finally {
-      if (token === speechPlaybackTokenRef.current) { setSpeaking(false); setVoiceOutputLevel(0); }
+      if (token === speechPlaybackTokenRef.current) {
+        setSpeaking(false); setVoiceOutputLevel(0);
+        if (voiceActiveRef.current && !busyRef.current) {
+          const next = voiceQueueRef.current.shift();
+          if (next) window.setTimeout(() => voiceSendRef.current(next, voiceLanguageRef.current), 0);
+        }
+      }
     }
   };
   const previewCompanionVoice = async (voice: CompanionVoice) => {
@@ -662,8 +686,6 @@ export default function App() {
     }
     busyRef.current = false;
     setBusy(false);
-    const nextVoiceTurn = voiceQueueRef.current.shift();
-    if (nextVoiceTurn && voiceActiveRef.current) setTimeout(() => voiceSendRef.current(nextVoiceTurn, voiceLanguageRef.current), 0);
   };
 
   useEffect(() => {
@@ -783,7 +805,7 @@ export default function App() {
   };
   voiceSendRef.current = (text, language) => {
     voiceLanguageRef.current = language;
-    if (busyRef.current) { voiceQueueRef.current.push(text); return; }
+    if (busyRef.current || speaking) { voiceQueueRef.current.push(text); return; }
     // Navigation phrases are handled locally; other speech is sent to Central Brain.
     const command = text.trim().toLowerCase();
     const destinations: Array<[RegExp, string, string]> = [
@@ -799,6 +821,8 @@ export default function App() {
   };
   const activateVoice = async (allowPermissionPrompt: boolean) => {
     if (voiceActiveRef.current) return;
+    voicePauseRequestedRef.current = false;
+    setVoiceError("");
     try {
       let permission = await getPermissionStatus("microphone");
       if (permission.status !== "granted" && allowPermissionPrompt) permission = await requestPermission("microphone");
@@ -823,19 +847,27 @@ export default function App() {
         onAudioLevel: level => setVoiceInputLevel(level),
         onLanguage: language => { voiceLanguageRef.current = language; },
         onError: message => {
+          setVoiceError(message);
           setToast(message);
           if (/permission|unavailable|not installed|not available/i.test(message)) {
-            setVoiceActive(false); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {});
+            setVoiceActive(false); setVoicePaused(true); voiceStopRef.current = null; stopNativeVoiceSession().catch(() => {});
           }
         },
         onEnd: () => {
-          if (voiceActiveRef.current) setVoiceActive(false);
+          if (voicePauseRequestedRef.current) {
+            voicePauseRequestedRef.current = false;
+            voiceStopRef.current = null;
+            return;
+          }
+          if (voiceActiveRef.current) { setVoiceActive(false); setVoicePaused(true); }
           voiceStopRef.current = null;
           stopNativeVoiceSession().catch(() => {});
         },
       }, inputLabel, d.settings.voiceSilenceMs ?? 1050);
     } catch (error) {
       setVoiceActive(false);
+      setVoicePaused(true);
+      setVoiceError(error instanceof Error ? error.message : "Voice conversation could not start.");
       setLiveTranscript("");
       setToast(error instanceof Error ? error.message : "Voice conversation could not start. Check microphone and speech-service permissions.");
       await stopNativeVoiceSession().catch(() => {});
@@ -843,21 +875,70 @@ export default function App() {
   };
   const toggleVoice = async () => {
     if (voiceActiveRef.current) {
-      voiceQueueRef.current = []; voiceStopRef.current?.(); voiceStopRef.current = null;
-      await stopNativeVoiceSession().catch(() => {});
+      // Pause the conversation without leaving the recognizer or TTS running.
+      voiceQueueRef.current = [];
+      voicePauseRequestedRef.current = true;
       setVoiceActive(false);
+      voiceStopRef.current?.(); voiceStopRef.current = null;
+      await pauseNativeVoiceSession().catch(async () => { await stopNativeVoiceSession().catch(() => {}); });
       await stopSpeechOutput();
-      setToast("Voice conversation paused.");
+      setVoicePaused(true);
+      setToast("Voice conversation paused. Tap Resume conversation when you're ready.");
       return;
     }
     const permission = await getPermissionStatus("microphone").catch(() => null);
     if (permission?.status === "granted") { await activateVoice(false); return; }
     if (permission?.status === "permanently-denied" || permission?.canAskAgain === false) {
+      setVoiceError("Microphone access is blocked.");
       setToast("Microphone access is blocked. Open Settings → Permissions & External Access to enable it.");
       return;
     }
     setPermissionRequest({ permission: "microphone", source: "voice" });
   };
+  const endVoiceConversation = async () => {
+    voiceQueueRef.current = [];
+    voicePauseRequestedRef.current = true;
+    setVoiceActive(false);
+    setVoicePaused(false);
+    setVoiceError("");
+    voiceStopRef.current?.(); voiceStopRef.current = null;
+    await stopNativeVoiceSession().catch(() => {});
+    voicePauseRequestedRef.current = false;
+    await stopSpeechOutput();
+    setToast("Voice conversation ended.");
+  };
+  useEffect(() => {
+    let active = true;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
+    addNativeVoiceSessionListener("voiceSessionPaused", () => {
+      if (!active) return;
+      voicePauseRequestedRef.current = true;
+      voiceQueueRef.current = [];
+      voiceStopRef.current?.(); voiceStopRef.current = null;
+      setVoiceActive(false);
+      setVoicePaused(true);
+      void stopSpeechOutput();
+      setToast("Voice paused from the Android notification. Open Life-OS and tap Resume conversation when ready.");
+    }).then(value => {
+      if (active && value) handles.push(value);
+      else if (value) void value.remove();
+    }).catch(() => {});
+    addNativeVoiceSessionListener("voiceSessionStopped", () => {
+      if (!active) return;
+      voicePauseRequestedRef.current = true;
+      voiceQueueRef.current = [];
+      voiceStopRef.current?.(); voiceStopRef.current = null;
+      setVoiceActive(false);
+      setVoicePaused(false);
+      void stopSpeechOutput();
+      setToast("The Android voice session has ended. Start a new conversation whenever you're ready.");
+    }).then(value => {
+      if (active && value) handles.push(value);
+      else if (value) void value.remove();
+    }).catch(() => {});
+    return () => { active = false; handles.forEach(handle => void handle.remove()); };
+  }, []);
+
   const setAutomaticVoice = async (enabled: boolean) => {
     if (!enabled) {
       settings({ voiceAutoStart: false });
@@ -884,15 +965,29 @@ export default function App() {
     if (!pending || permissionRequestBusy) return;
     setPermissionRequestBusy(true);
     setPermissionRequest(null);
+    const specialStartupPermission = pending.source === "startup" && (pending.permission === "usage-stats" || pending.permission === "health-connect");
+    let waitingForSpecialReturn = specialStartupPermission;
+    if (specialStartupPermission) startupSpecialPermissionAwaitingRef.current = true;
     try {
       const result = await requestPermission(pending.permission);
+      if (specialStartupPermission && result.status === "unavailable") {
+        waitingForSpecialReturn = false;
+        startupSpecialPermissionAwaitingRef.current = false;
+      }
       if (result.status !== "granted") {
         if (pending.permission === "microphone") settings({ voiceAutoStart: false });
         if (pending.permission === "notifications") settings({ notifications: false });
         setToast(result.explanation || `${pending.permission} access was not granted. You can retry from Permissions & External Access.`);
       } else if (pending.permission === "microphone") {
-        settings({ voiceAutoStart: true });
-        await activateVoice(false);
+        if (pending.source === "startup") {
+          // Request microphone access as part of the all-relevant-permissions setup,
+          // but do not silently enable always-on startup listening.
+          settings({ voiceAutoStart: startupMicrophoneAutoStartRef.current });
+          startupMicrophoneGrantedRef.current = startupMicrophoneAutoStartRef.current;
+        } else {
+          settings({ voiceAutoStart: true });
+          await activateVoice(false);
+        }
       } else if (pending.permission === "notifications") {
         settings({ notifications: true });
         setToast("Notifications are enabled. Life-OS can now schedule your selected reminders.");
@@ -900,10 +995,14 @@ export default function App() {
         await runCurrentWeather();
       }
     } catch (error) {
+      if (specialStartupPermission) {
+        waitingForSpecialReturn = false;
+        startupSpecialPermissionAwaitingRef.current = false;
+      }
       setToast(error instanceof Error ? error.message : "Permission request failed.");
     } finally {
       setPermissionRequestBusy(false);
-      if (pending.source === "startup") {
+      if (pending.source === "startup" && !waitingForSpecialReturn) {
         const next = startupPermissionQueueRef.current.shift();
         if (next) setPermissionRequest(next);
         else if (startupMicrophoneGrantedRef.current) void activateVoice(false);
@@ -948,19 +1047,25 @@ export default function App() {
     void (async () => {
       const queue: Array<{ permission: PermissionName; source: "startup" }> = [];
       let microphoneGranted = false;
-      if (d.settings.voiceAutoStart) {
-        const microphone = await getPermissionStatus("microphone").catch(() => null);
-        if (microphone?.status === "granted") microphoneGranted = true;
-        else if (microphone?.status === "not-requested") queue.push({ permission: "microphone", source: "startup" });
-        else {
-          settings({ voiceAutoStart: false });
-          if (microphone) setToast("Automatic voice is paused because microphone access is denied or blocked. You can retry in Settings → Permissions & External Access.");
-        }
+      const autoStartVoice = d.settings.voiceAutoStart === true;
+      startupMicrophoneAutoStartRef.current = autoStartVoice;
+      const microphone = await getPermissionStatus("microphone").catch(() => null);
+      if (microphone?.status === "granted") microphoneGranted = autoStartVoice;
+      else if (microphone?.status === "not-requested") queue.push({ permission: "microphone", source: "startup" });
+      else if (autoStartVoice) {
+        settings({ voiceAutoStart: false });
+        if (microphone) setToast("Automatic voice is paused because microphone access is denied or blocked. You can retry in Settings → Permissions & External Access.");
       }
       if (d.settings.notifications) {
         const notifications = await getPermissionStatus("notifications").catch(() => null);
         if (notifications?.status === "not-requested") queue.unshift({ permission: "notifications", source: "startup" });
         else if (notifications && notifications.status !== "granted") setToast("Notifications are not enabled. You can manage access in Settings → Permissions & External Access.");
+      }
+      if (isNativeAndroid()) {
+        const usage = await getPermissionStatus("usage-stats").catch(() => null);
+        if (usage?.status === "not-requested") queue.push({ permission: "usage-stats", source: "startup" });
+        const health = await getPermissionStatus("health-connect").catch(() => null);
+        if (health?.status === "not-requested") queue.push({ permission: "health-connect", source: "startup" });
       }
       // Ask notification permission before activating the microphone so the recognizer
       // cannot capture speech while a second Android permission dialog is displayed.
@@ -971,6 +1076,22 @@ export default function App() {
       else if (microphoneGranted) await activateVoice(false);
     })();
   }, [draftRead, authReady]);
+
+  useEffect(() => {
+    const resumeStartupPermissions = () => {
+      if (!startupSpecialPermissionAwaitingRef.current || document.visibilityState === "hidden") return;
+      startupSpecialPermissionAwaitingRef.current = false;
+      const next = startupPermissionQueueRef.current.shift();
+      if (next) setPermissionRequest(next);
+      else if (startupMicrophoneGrantedRef.current) void activateVoice(false);
+    };
+    window.addEventListener("focus", resumeStartupPermissions);
+    document.addEventListener("visibilitychange", resumeStartupPermissions);
+    return () => {
+      window.removeEventListener("focus", resumeStartupPermissions);
+      document.removeEventListener("visibilitychange", resumeStartupPermissions);
+    };
+  }, []);
 
   const addMemory = () => {
     if (!memo.trim()) return;
@@ -1086,7 +1207,7 @@ export default function App() {
       <main>
         <header>
           <div><b>{pageTitle}</b><small>{new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</small></div>
-          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span>{listening && <span className="connection-chip online">Voice active</span>}<button className="profile-chip" onClick={() => { if (page !== "home") setPage("home"); void toggleVoice(); }} aria-label={listening ? "End voice conversation" : "Open AI Companion voice"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>}</button><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
+          <div className="header-status"><span className={onlineActive ? "connection-chip online" : "connection-chip"}>{onlineActive ? <Wifi size={14}/> : <WifiOff size={14}/>} {onlineActive ? "Online" : "Offline"}</span>{listening && <span className="connection-chip online">Voice active</span>}<button className="profile-chip" onClick={() => { if (page !== "home") setPage("home"); void toggleVoice(); }} aria-label={listening ? "Pause voice conversation" : voicePaused ? "Resume voice conversation" : "Open AI Companion voice"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>}</button><button className="profile-chip" onClick={() => setPage("settings")} aria-label="Open settings"><ShieldCheck size={16}/></button></div>
         </header>
         <section>
           {page === "home" && <>
@@ -1102,7 +1223,7 @@ export default function App() {
                     {onlineActive && <span className="companion-status__online">· Online AI</span>}
                   </div>
                   <div className="actions companion-hero-actions">
-                    <button className="primary" onClick={() => { if (!listening) void toggleVoice(); }}><Mic size={15} /> {listening ? "Voice active" : "Start talking"}</button>
+                    <button className="primary" onClick={() => void toggleVoice()}>{listening ? <MicOff size={15}/> : <Mic size={15}/>} {listening ? "Pause conversation" : voicePaused ? "Resume conversation" : "Start talking"}</button>{voicePaused && <button className="secondary" onClick={() => void endVoiceConversation()}>End session</button>}
                     <button className="secondary" onClick={() => setPage("settings")}>Voice & privacy settings</button>
                   </div>
                 </div>
@@ -1111,6 +1232,16 @@ export default function App() {
                   <span className="companion-orb-caption">{companionOrbLabel}</span>
                 </div>
               </div>
+
+              <CompanionDailyBrief
+                brief={dailyBrief}
+                doneToday={proactiveDashboard.doneToday}
+                openToday={proactiveDashboard.openToday}
+                overdue={proactiveDashboard.overdue}
+                studyOpen={proactiveDashboard.studyOpen}
+                onMorning={() => startProactive("morning")}
+                onEvening={() => startProactive("evening")}
+              />
 
               <div className="companion-prompt-strip" aria-label="Suggested requests">
                 <button onClick={() => void send("Plan my day around my priorities and available time.")}> <CalendarDays size={15} /> Plan my day</button>
@@ -1336,7 +1467,7 @@ export default function App() {
               {integrationStatus && <p className="muted" role="status">{integrationStatus}</p>}
               <p className="muted">Email and password account access is supported when the Supabase project is configured. External account connectors are separate and are not connected.</p>
             </div>
-            <PermissionCenter />
+            <PermissionCenter d={d} setData={setData} />
             <h2>Personal memory</h2>
             <div className="card settings">
               <p className="muted">Memories are encrypted with your local vault. Each memory records whether you stated it or confirmed an assistant suggestion. Inferred patterns are kept distinct from facts. Private and sensitive memories never enter online AI context. Shareable memories are used only when Personal goals sharing is enabled; the assistant must ask when information is uncertain or a new purpose is involved.</p>
@@ -1352,6 +1483,8 @@ export default function App() {
               {searchMemories(d.memory, memorySearch, 100).map(row => <div className="list-row" key={row.id}><span className="grow"><b>{row.category}</b> · {row.text}<small>{memoryLabel(row)} · {row.sensitive ? "Sensitive · local only" : row.scope === "private" ? "Private · never sent to AI" : "Shareable · requires Personal sharing permission"}{row.purpose ? ` · Purpose: ${row.purpose}` : ""}</small></span><button className="icon-btn" title="Edit memory" onClick={() => editMemory(row)}><Pencil size={13}/></button><button className="icon-btn" title="Delete memory" onClick={() => remove("memory", row.id)}><Trash2 size={13}/></button></div>)}
               {!d.memory.length && <p className="muted">No memories saved yet.</p>}
             </div>
+            <h2>Continuous research</h2>
+            <ResearchCenter token={authSession?.access_token || ""} workerUrl={(import.meta.env.VITE_AI_WORKER_URL as string | undefined) || ""} enabled={d.settings.continuousResearchEnabled === true} onEnabledChange={value => settings({ continuousResearchEnabled: value })} notify={setToast} />
             <h2>Adaptive guidance</h2>
             <div className="card settings">
               <Setting title="Adaptive recommendations" detail="Use your explicit feedback and records entered in Life-OS to refine recommendation guidance. Analysis stays local; it does not train an external model." value={d.settings.adaptiveEnabled !== false} change={v => settings({ adaptiveEnabled: v })} />
@@ -1444,8 +1577,8 @@ export default function App() {
               <Setting title="Start voice conversation automatically when Life-OS opens" detail="After you approve microphone access, Life-OS can start listening when the app opens and remains visible. It never secretly listens while closed." value={d.settings.voiceAutoStart === true} change={v => { void setAutomaticVoice(v); }} />
               <Setting title="Speak a short welcome greeting" detail="Read only one short greeting. It is not added to conversation history." value={d.settings.voiceAutoWelcome !== false} change={v => settings({ voiceAutoWelcome: v })} />
               <Setting title="Save voice transcripts to conversation history" detail="When off, spoken turns and their replies remain only in temporary on-screen memory for this app session. Audio recordings are never saved. Online requests may still be processed by your configured AI service when Online AI is enabled and your sharing settings allow it." value={d.settings.saveVoiceTranscripts !== false} change={v => settings({ saveVoiceTranscripts: v })} />
-              <Setting title="Continue an active voice session in the background" detail="When enabled, an explicitly started voice session may continue temporarily outside the app with an ongoing Android microphone notification and an End voice action. Android may still stop it." value={d.settings.voiceContinueWhenBackground === true} change={v => settings({ voiceContinueWhenBackground: v })} />
-              <div className="actions">{listening && <button className="secondary" onClick={toggleVoice}><MicOff size={14}/> Pause voice conversation</button>}{speaking && <button className="secondary" onClick={() => void stopSpeechOutput()}><Square size={14}/> Stop speech</button>}<button className="secondary" onClick={() => setPage("home")}>Open AI Companion</button></div>
+              <Setting title="Continue an active voice session in the background" detail="When enabled, an explicitly started voice session may continue temporarily outside the app with an ongoing Android microphone notification, Pause and End voice actions. Open Life-OS to resume after pausing. Android may still stop it." value={d.settings.voiceContinueWhenBackground === true} change={v => settings({ voiceContinueWhenBackground: v })} />
+              <div className="actions">{listening && <button className="secondary" onClick={toggleVoice}><MicOff size={14}/> Pause voice conversation</button>}{voicePaused && <button className="secondary" onClick={() => void toggleVoice()}><Mic size={14}/> Resume voice conversation</button>}{(listening || voicePaused) && <button className="danger" onClick={() => void endVoiceConversation()}>End voice session</button>}{speaking && <button className="secondary" onClick={() => void stopSpeechOutput()}><Square size={14}/> Stop speech</button>}<button className="secondary" onClick={() => setPage("home")}>Open AI Companion</button></div>
             </div>
             <h2>Accessibility & comfort</h2>
             <div className="card settings">
@@ -1459,12 +1592,16 @@ export default function App() {
       {formModal}
       {permissionRequest && <div className="shade permission-rationale-shade" role="presentation">
         <div className="modal permission-rationale" role="dialog" aria-modal="true" aria-labelledby="permission-rationale-title">
-          <div className="between"><h2 id="permission-rationale-title">{permissionRequest.permission === "microphone" ? "Enable voice conversation" : permissionRequest.permission === "location" ? "Use your location for weather" : "Enable Life-OS notifications"}</h2><button className="icon-btn" disabled={permissionRequestBusy} onClick={cancelPermissionRequest} aria-label="Close"><X size={18}/></button></div>
+          <div className="between"><h2 id="permission-rationale-title">{permissionRequest.permission === "microphone" ? "Enable voice conversation" : permissionRequest.permission === "location" ? "Use your location for weather" : permissionRequest.permission === "usage-stats" ? "Connect Digital Wellbeing" : permissionRequest.permission === "health-connect" ? "Connect Health Connect" : "Enable Life-OS notifications"}</h2><button className="icon-btn" disabled={permissionRequestBusy} onClick={cancelPermissionRequest} aria-label="Close"><X size={18}/></button></div>
           <p>{permissionRequest.permission === "microphone"
             ? "Life-OS needs microphone access to listen to your spoken commands and hold a natural voice conversation. Audio is used for the voice session you enable. You can pause voice at any time."
             : permissionRequest.permission === "location"
               ? "Life-OS needs approximate or precise location only to identify the local weather forecast. Your coordinates are used for the weather request and are not saved to your personal records. You can cancel and enter a city instead."
-              : "Life-OS needs notification access to deliver the reminders and briefings you enabled, including events, assignments and medication schedules. Android may also have a separate notification-channel setting."}</p>
+              : permissionRequest.permission === "usage-stats"
+                ? "Digital Wellbeing access lets Life-OS read app foreground-duration and last-used summaries to help identify screen-time patterns. It does not read app content, keystrokes or notifications. Android opens a special Usage Access settings screen; enable Life-OS there and return to continue setup."
+                : permissionRequest.permission === "health-connect"
+                  ? "Health Connect lets you choose which supported health categories Life-OS may read, such as steps, sleep or exercise. Android opens its own permissions screen. You can grant only the categories you approve and change them later. Actual health-record reading is added with the Health Connect SDK adapter in Phase 2."
+                  : "Life-OS needs notification access to deliver the reminders and briefings you enabled, including events, assignments and medication schedules. Android may also have a separate notification-channel setting."}</p>
           <div className="actions"><button className="secondary" disabled={permissionRequestBusy} onClick={cancelPermissionRequest}>Not now</button><button className="primary" disabled={permissionRequestBusy} onClick={() => void continuePermissionRequest()}>{permissionRequestBusy ? "Requesting…" : "Continue to Android permission"}</button></div>
         </div>
       </div>}

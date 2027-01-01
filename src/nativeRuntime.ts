@@ -1,11 +1,16 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import { normaliseSpeechRms, type VoiceAudioCapabilities } from "./voiceAudio";
 
-export type PermissionName = "microphone" | "location" | "notifications";
-export type PermissionStatus = "not-requested" | "granted" | "denied" | "permanently-denied" | "unavailable";
+export type PermissionName = "microphone" | "location" | "notifications" | "usage-stats" | "health-connect";
+export type PermissionStatus = "not-requested" | "granted" | "available" | "denied" | "permanently-denied" | "unavailable";
 export type PermissionResult = { status: PermissionStatus; canAskAgain: boolean; explanation: string };
 type LocationResult = { latitude: number; longitude: number; accuracy?: number; timestamp?: number };
-type SpeechResult = { text?: string; isFinal?: boolean; language?: string; error?: string; fatal?: boolean; rmsDb?: number };
+export type DigitalWellbeingUsage = {
+  days: number; periodStart: number; periodEnd: number; totalForegroundMs: number;
+  appCount: number; source: string; limitations: string;
+  apps: Array<{ packageName: string; appName: string; foregroundMs: number; lastUsedAt: number }>;
+};
+type SpeechResult = { text?: string; isFinal?: boolean; language?: string; error?: string; fatal?: boolean; rmsDb?: number; reason?: string };
 export type BackgroundWorkStatus = {
   maintenanceState: string;
   autonomyState: string;
@@ -23,6 +28,7 @@ export type BackgroundWorkStatus = {
 type NativeRuntimePlugin = {
   startVoiceSession(): Promise<{ started: boolean; reason?: string }>;
   stopVoiceSession(): Promise<void>;
+  pauseVoiceSession(): Promise<void>;
   startSpeechRecognition(options: { language: string }): Promise<{ started: boolean; reason?: string }>;
   stopSpeechRecognition(): Promise<void>;
   getCurrentLocation(): Promise<LocationResult>;
@@ -35,18 +41,23 @@ type NativeRuntimePlugin = {
   openExactAlarmSettings(): Promise<void>;
   scheduleBackgroundMaintenance(): Promise<{ scheduled: boolean }>;
   getNetworkState(): Promise<{ connected: boolean; type: string }>;
+  getDigitalWellbeingUsage(options: { days: number }): Promise<DigitalWellbeingUsage>;
   configureAutonomySync(options: { workerUrl: string; monitorToken: string }): Promise<{ scheduled: boolean; intervalHours: number; security: string }>;
   stopAutonomySync(): Promise<void>;
   runAutonomySyncNow(): Promise<{ scheduled: boolean; mode: string }>;
   getBackgroundWorkStatus(): Promise<BackgroundWorkStatus>;
-  addListener(eventName: "speechResult" | "speechStart" | "speechError" | "speechReady" | "speechRms" | "voiceSessionStopped", listenerFunc: (event: SpeechResult) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: "speechResult" | "speechStart" | "speechError" | "speechReady" | "speechRms" | "voiceSessionStopped" | "voiceSessionPaused", listenerFunc: (event: SpeechResult) => void): Promise<PluginListenerHandle>;
 };
 
 const NativeRuntime = registerPlugin<NativeRuntimePlugin>("NativeRuntime");
 const isAndroid = () => Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 
 function permissionError(permission: PermissionName, status: PermissionStatus): string {
-  const label = permission === "microphone" ? "Microphone" : permission === "location" ? "Location" : "Notifications";
+  const labels: Record<PermissionName, string> = {
+    microphone: "Microphone", location: "Location", notifications: "Notifications",
+    "usage-stats": "Digital Wellbeing / Usage Access", "health-connect": "Health Connect",
+  };
+  const label = labels[permission];
   if (status === "permanently-denied") return `${label} permission is blocked. Open Android Settings → Apps → LIFE OS → Permissions and allow it.`;
   if (status === "denied") return `${label} permission was denied. You can retry from Settings → Permissions & External Access.`;
   if (status === "unavailable") return `${label} access is unavailable on this device.`;
@@ -55,6 +66,7 @@ function permissionError(permission: PermissionName, status: PermissionStatus): 
 
 export async function getPermissionStatus(permission: PermissionName): Promise<PermissionResult> {
   if (isAndroid()) return NativeRuntime.getPermissionStatus({ permission });
+  if (permission === "usage-stats" || permission === "health-connect") return { status: "unavailable", canAskAgain: false, explanation: `${permission === "usage-stats" ? "Android Usage Access" : "Health Connect"} is available only in the native Android application.` };
   if (permission === "notifications") {
     if (!("Notification" in window)) return { status: "unavailable", canAskAgain: false, explanation: "This browser does not support notifications." };
     const value = Notification.permission;
@@ -74,6 +86,7 @@ export async function getPermissionStatus(permission: PermissionName): Promise<P
 
 export async function requestPermission(permission: PermissionName): Promise<PermissionResult> {
   if (isAndroid()) return NativeRuntime.requestPermission({ permission });
+  if (permission === "usage-stats" || permission === "health-connect") return { status: "unavailable", canAskAgain: false, explanation: `${permission === "usage-stats" ? "Android Usage Access" : "Health Connect"} requires the native Android application.` };
   try {
     if (permission === "notifications") {
       if (!("Notification" in window)) return { status: "unavailable", canAskAgain: false, explanation: "Notifications are unavailable." };
@@ -142,6 +155,20 @@ export async function stopNativeVoiceSession(): Promise<void> {
   await NativeRuntime.stopVoiceSession();
 }
 
+/** Keeps the visible foreground-service notification but stops microphone capture. */
+export async function pauseNativeVoiceSession(): Promise<void> {
+  if (!isAndroid()) return;
+  await NativeRuntime.pauseVoiceSession();
+}
+
+export async function addNativeVoiceSessionListener(
+  eventName: "voiceSessionPaused" | "voiceSessionStopped",
+  listener: (event: { reason?: string }) => void,
+): Promise<PluginListenerHandle | null> {
+  if (!isAndroid()) return null;
+  return NativeRuntime.addListener(eventName, listener);
+}
+
 export async function startNativeSpeechRecognition(language: string, handlers: {
   onText: (text: string, isFinal: boolean) => void;
   onSpeechStart?: () => void;
@@ -182,6 +209,12 @@ export async function scheduleNativeBackgroundMaintenance(): Promise<void> {
 export async function getNativeNetworkState(): Promise<{ connected: boolean; type: string } | null> {
   if (!isAndroid()) return null;
   return NativeRuntime.getNetworkState();
+}
+
+/** Reads app foreground-duration summaries from Android UsageStatsManager. */
+export async function getDigitalWellbeingUsage(days = 7): Promise<DigitalWellbeingUsage> {
+  if (!isAndroid()) throw new Error("Digital Wellbeing usage summaries require the native Android application.");
+  return NativeRuntime.getDigitalWellbeingUsage({ days: Math.max(1, Math.min(30, days)) });
 }
 
 export const isNativeAndroid = isAndroid;

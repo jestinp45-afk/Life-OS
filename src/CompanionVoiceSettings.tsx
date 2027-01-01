@@ -58,6 +58,7 @@ export default function CompanionVoiceSettings({ voices, languages, settings, on
         <span className="voice-settings-icon"><Mic2 size={18}/></span>
         <div><b>Companion voice identity</b><p>Choose real voices installed on this device. Preview them and assign one to each voice profile. Life-OS does not fake a male or female voice by changing pitch.</p></div>
       </div>
+      <p className="muted voice-animation-note">The Companion orb reacts to microphone activity reported by Android or browser speech recognition. During speech output, its waveform follows text-to-speech range progress as a visual guide; it is not a calibrated measurement of speaker volume.</p>
       <div className="voice-settings-grid">
         <label>Active companion voice
           <select value={settings.voiceGender || "system"} onChange={event => onChange({ voiceGender: event.target.value as "system" | "male" | "female" })}>
