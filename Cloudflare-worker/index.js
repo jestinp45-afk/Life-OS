@@ -286,7 +286,7 @@ const safePost = async (url, body, headers = {}) => {
 };
 const MEDICAL_RESEARCH_AGENTS = new Set(["health", "medication", "diet", "sleep", "wellness", "skincare", "activity", "study"]);
 const HEALTH_TRIAL_AGENTS = new Set(["health", "medication", "diet", "sleep", "wellness", "skincare", "activity"]);
-const ARXIV_AGENTS = new Set(["study", "career", "documents", "privacy", "health", "activity"]);
+const ARXIV_AGENTS = new Set(["study", "career", "documents", "health", "activity"]);
 function xmlText(block, tag) {
   const rows = [...String(block || "").matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "gi"))];
   return rows.map(row => cleanText(row[1])).filter(Boolean).join(" ").slice(0, 2200);
@@ -417,7 +417,7 @@ export async function retrieveEvidence(agent, query, env = {}) {
         if (!row) continue;
         const article = articles.find(block => new RegExp(`<PMID[^>]*>${id}<\\/PMID>`).test(block)) || "";
         const abstract = xmlText(article, "AbstractText");
-        add(`pubmed-${id}`, row.title || "PubMed record", `https://pubmed.ncbi.nlm.nih.gov/${id}/`, (row.fulljournalname || row.source || "PubMed / NCBI"), abstract || `${row.title || ""}. Journal: ${row.fulljournalname || row.source || ""}. Published: ${row.pubdate || ""}. PMID: ${id}. No abstract was supplied by this record.`, { publishedAt: row.pubdate, directEvidence: abstract.length > 100, evidenceType: abstract.length > 100 ? "abstract" : "metadata", providerId: "pubmed" });
+        add(`pubmed-${id}`, row.title || "PubMed record", `https://pubmed.ncbi.nlm.nih.gov/${id}/`, (row.fulljournalname || row.source || "PubMed / NCBI"), abstract || `${row.title || ""}. Journal: ${row.fulljournalname || row.source || ""}. Published: ${row.pubdate || ""}. PMID: ${id}. No abstract was supplied by this record.`, { publishedAt: row.pubdate, directEvidence: abstract.length >= 60, evidenceType: abstract.length >= 60 ? "abstract" : "metadata", providerId: "pubmed" });
       }
       providerStatus.pubmed = "responded";
     })().catch(() => { providerStatus.pubmed = "unavailable"; });
