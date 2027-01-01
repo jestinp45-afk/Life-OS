@@ -73,22 +73,16 @@ function centralReview(report: ManagerReport, independent: Map<AgentId, Finding[
   };
 }
 
-function researchState(manager: ManagerProfile, data: Data): ManagerReport["externalResearch"] {
-  const enabled = data.autonomyPreferences?.enabled === true;
-  if (manager.researchMode === "local-only") return { status: "not-run", note: "This manager reviews local records only. It does not claim external research." };
-  if (manager.researchMode === "scheduled") {
-    if (manager.id === "market-intelligence") {
-      const symbols = data.autonomyPreferences?.marketSymbols || [];
-      if (enabled && symbols.length) return { status: "scheduled-active", note: "The opt-in server monitor can review saved symbols. Quotes still depend on the configured market-data provider and are never invented when unavailable." };
-      return { status: "scheduled-inactive", note: enabled ? "Background market monitoring is enabled, but no watchlist symbols are saved." : "Background market monitoring is paused. Enable it and save symbols before expecting scheduled checks." };
-    }
-    return enabled
-      ? { status: "scheduled-active", note: "The opt-in server research schedule is enabled. Individual results still require current source retrieval and independent verification." }
-      : { status: "scheduled-inactive", note: "Scheduled research is paused. No background scan is claimed while the preference is disabled." };
-  }
-  return data.settings.online
-    ? { status: "limited", note: "External research is available on demand through the configured authenticated gateway; this manager does not run a continuous external scan." }
-    : { status: "requires-online-connector", note: "On-demand external research requires the authenticated AI gateway and the relevant source connection." };
+function researchState(_manager: ManagerProfile, data: Data): ManagerReport["externalResearch"] {
+  const enabled = data.settings.continuousResearchEnabled === true;
+  if (!enabled) return {
+    status: "scheduled-inactive",
+    note: "Continuous research is part of this manager's responsibility, but background monitoring is paused in Settings. On-demand research still requires the authenticated gateway and a working source adapter.",
+  };
+  return {
+    status: "limited",
+    note: "Continuous research is enabled in Settings. This report does not assert that every provider is connected or that a scan has run; live gateway and scheduled-worker health must confirm actual execution.",
+  };
 }
 
 
