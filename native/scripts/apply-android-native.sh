@@ -32,6 +32,14 @@ permissions = [
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MICROPHONE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.PACKAGE_USAGE_STATS",
+    "android.permission.health.READ_STEPS",
+    "android.permission.health.READ_SLEEP",
+    "android.permission.health.READ_EXERCISE",
+    "android.permission.health.READ_HEART_RATE",
+    "android.permission.health.READ_NUTRITION",
+    "android.permission.health.READ_WEIGHT",
+    "android.permission.health.READ_BLOOD_PRESSURE",
 ]
 for permission in permissions:
     if permission not in s:
@@ -57,6 +65,10 @@ else:
 queries = '''
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="androidx.health.ACTION_HEALTH_CONNECT_SETTINGS" /></intent>
+        <package android:name="com.google.android.apps.healthdata" />
+        <package android:name="com.google.android.healthconnect.controller" />
+        <package android:name="com.android.healthconnect.controller" />
     </queries>
 '''
 if "android.speech.RecognitionService" not in s:
@@ -93,6 +105,8 @@ grep -q 'registerPlugin(NativeRuntimePlugin.class)' "$ACTIVITY"
 grep -q 'android.permission.RECORD_AUDIO' "$MANIFEST"
 grep -q 'android.permission.ACCESS_COARSE_LOCATION' "$MANIFEST"
 grep -q 'android.permission.POST_NOTIFICATIONS' "$MANIFEST"
+grep -q 'android.permission.PACKAGE_USAGE_STATS' "$MANIFEST"
+grep -q 'android.permission.health.READ_STEPS' "$MANIFEST"
 grep -q 'android.permission.SCHEDULE_EXACT_ALARM' "$MANIFEST"
 grep -q 'VoiceForegroundService' "$MANIFEST"
 echo "Life-OS Android native runtime copied, registered and manifest-checked."
