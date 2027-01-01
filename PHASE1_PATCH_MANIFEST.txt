@@ -1,0 +1,45 @@
+LIFE-OS PHASE 1 — CHANGED-FILES PATCH
+
+This is a cumulative Phase 1 patch for the uploaded Life-OS-main (10).zip project.
+It contains only files changed or added by Phase 1. It is not a standalone application.
+
+STAGE 1A — CENTRAL BRAIN, MANAGERS AND AGENT ACCESS
+  MOD src/agents/registry.ts
+  MOD src/managers/registry.ts
+  MOD src/brain/intent.ts
+  MOD src/brain/plan.ts
+  MOD src/managers/index.ts
+  ADD tests/phase1a-architecture.test.ts
+
+STAGE 1B — UNIVERSAL RESEARCH GATEWAY
+  MOD src/agents/online.ts
+  MOD Cloudflare-worker/index.js
+  ADD tests/phase1b-research-gateway.test.ts
+
+STAGE 1C — HYBRID CLOUD KNOWLEDGE FOUNDATION
+  ADD src/cloudKnowledge.ts
+  ADD Cloudflare-worker/knowledge-schema.sql
+  MOD Cloudflare-worker/wrangler.toml
+  MOD src/types.ts
+  MOD src/data.ts
+  ADD tests/phase1-foundation.test.ts
+
+STAGE 1D — ANDROID PERMISSIONS AND DIGITAL WELLBEING
+  MOD src/App.tsx
+  MOD src/PermissionCenter.tsx
+  MOD src/nativeRuntime.ts
+  MOD native/android/src/main/java/com/lifeos/app/NativeRuntimePlugin.java
+  MOD native/scripts/apply-android-native.sh
+
+DOCUMENTATION
+  ADD docs_PHASE_1_IMPLEMENTATION.md
+  ADD PHASE1_REPLACE_INSTRUCTIONS.md
+  ADD PHASE1_PATCH_MANIFEST.txt
+
+IMPORTANT LIMITATIONS
+- The shared D1 knowledge endpoint requires creating and binding KNOWLEDGE_DB and applying knowledge-schema.sql before cloud knowledge works.
+- Universal research baseline includes OpenAlex and Crossref metadata for all 17 agents, plus selected specialist retrieval adapters. It does not make every catalogued website a live connector.
+- The Phase 1 continuous-research setting and D1 subscription/scan schema are foundations. The recurring research scheduler and broad provider integrations are Phase 2 work.
+- Digital Wellbeing reads Android aggregate app foreground-duration data through UsageStatsManager. It does not read app screen contents, keystrokes or notification contents.
+- Health Connect in Phase 1 detects the provider and opens its settings. The Health Connect SDK permission-result flow and actual health-record readers are Phase 2 work.
+- Dependency installation timed out in this environment. The Vitest suite, full TypeScript build, Android compilation and on-device permission tests were therefore not completed. See docs_PHASE_1_IMPLEMENTATION.md.

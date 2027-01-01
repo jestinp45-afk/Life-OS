@@ -1,0 +1,22 @@
+Life-OS Phase 3 patch manifest
+Baseline: Life-OS Phase 1+2 cumulative source tree
+Phase 3 stages: 3A Voice lifecycle; 3B Companion UI; 3C proactive Companion; 3D tests and documentation
+
+Modified files:
+- native/android/src/main/java/com/lifeos/app/NativeRuntimePlugin.java
+- native/android/src/main/java/com/lifeos/app/VoiceForegroundService.java
+- src/App.tsx
+- src/CompanionOrb.tsx
+- src/CompanionVoiceSettings.tsx
+- src/nativeRuntime.ts
+- src/styles.css
+
+Added files:
+- src/CompanionDailyBrief.tsx
+- tests/phase3-companion.test.ts
+- docs_PHASE_3_IMPLEMENTATION.md
+- PHASE3_REPLACE_INSTRUCTIONS.md
+- PHASE3_QA_REPORT.md
+- PHASE3_PATCH_MANIFEST.txt
+
+No existing user data, secrets, build outputs, dependencies, node_modules or generated Android project files are included.
