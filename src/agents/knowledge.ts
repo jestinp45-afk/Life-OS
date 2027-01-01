@@ -10,8 +10,11 @@ export type EvidenceSource = {
   publishedAt?: string;
   updatedAt?: string;
   directEvidence?: boolean;
+  evidenceType?: string;
+  providerId?: string;
+  agentId?: AgentId;
 };
-export type KnowledgeResult = { agent: AgentId; query: string; sources: EvidenceSource[]; notice?: string; managerVerification?: EvidenceReview; centralVerification?: CentralEvidenceReview };
+export type KnowledgeResult = { agent: AgentId; query: string; sources: EvidenceSource[]; notice?: string; providerStatus?: Record<string, string | number>; managerVerification?: EvidenceReview; centralVerification?: CentralEvidenceReview };
 export type EvidenceReview = { status: "verified" | "partially-verified" | "conflicting" | "unverified"; checkedAt: string; reasons: string[] };
 export type CentralEvidenceItem = { url: string; accessible: boolean; finalUrl?: string; httpStatus?: number; titleFound: boolean; excerptMatch: number; publishedAt?: string; updatedAt?: string; lastModified?: string; recheckedAt: string; note: string };
 export type CentralEvidenceReview = EvidenceReview & { items: CentralEvidenceItem[] };

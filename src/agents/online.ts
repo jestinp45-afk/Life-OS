@@ -12,6 +12,10 @@ import { buildConversationContinuity, buildMemoryContext } from "./memory";
 import type { ManagerCycle } from "../managers";
 import type { CentralBrainPlan } from "../brain/types";
 import { planCentralRequest, centralBrainModelPacket, assessEvidenceQuality } from "../brain";
+import { publishAgentKnowledge, searchSharedKnowledge } from "../cloudKnowledge";
+import { syncContinuousResearch } from "../continuousResearch";
+import { getManagerForAgent } from "../managers/registry";
+import { getDigitalWellbeingUsage, getPermissionStatus } from "../nativeRuntime";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -33,6 +37,17 @@ export const sharedGroups = (d: Data, agent?: AgentId): Group[] =>
   (agent ? AGENT_GROUPS[agent] : GROUPS.map(g => g[0])).filter(g => d.settings.share[g]);
 
 const cut = (s: unknown, n = 200) => String(s ?? "").slice(0, n);
+
+// The Central Brain adds one or two manager-owned independent specialists for research checks.
+// This does not grant those agents access to private records; these calls contain only the topic.
+const RESEARCH_VERIFIERS: Partial<Record<AgentId, AgentId[]>> = {
+  routine: ["digital", "documents"], health: ["documents", "medication"], medication: ["health", "documents"],
+  diet: ["health", "documents"], sleep: ["health", "wellness"], wellness: ["health", "documents"],
+  skincare: ["health", "documents"], activity: ["health", "sleep"], finance: ["market", "documents"],
+  market: ["finance", "documents"], study: ["documents", "career"], career: ["study", "documents"],
+  spiritual: ["documents"], relationships: ["wellness", "documents"], digital: ["routine", "wellness"],
+  documents: ["study", "health"], privacy: ["documents", "routine"],
+};
 
 // Journal entries, prayer notes and relationship reflections are never included.
 export function buildContext(d: Data, groups: Group[]) {
@@ -99,6 +114,9 @@ export async function askOnline(data: Data, token: string, message: string, opti
   const base = (import.meta.env.VITE_AI_WORKER_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) throw Error("No AI server address was set when this app was built.");
   if (!token) throw Error("Sign in first.");
+  // The preference is stored locally and mirrored to the account-scoped D1 scheduler.
+  // This is best-effort so a missing migration never blocks an on-demand answer.
+  if (data.settings.continuousResearchEnabled !== false) await syncContinuousResearch(base, token, true).catch(() => undefined);
   const now = new Date();
   const plan = options.brainPlan || planCentralRequest(data, message, sharedGroups(data, options.agent), options.agent, now);
   const routed = routeMessage(message, options.agent);
@@ -132,10 +150,21 @@ export async function askOnline(data: Data, token: string, message: string, opti
 
   // Retrieve evidence for up to three relevant specialist domains. Each domain is independently
   // reviewed by its manager and then rechecked by the Central Brain at the gateway.
-  const evidenceAgents = [...new Set((activeAgent ? [activeAgent] : plan.selectedAgents).filter(agent => ["health", "diet", "study", "spiritual", "finance"].includes(agent)))].slice(0, 3);
+  // Any specialist may conduct research through the shared, authenticated gateway.
+  // The Central Brain selects relevant agents; the gateway applies a universal allowlist.
+  const managerDelegatedAgents = plan.subtasks.flatMap(task => task.agentIds);
+  const primaryResearchAgents = [...new Set(activeAgent ? [activeAgent] : managerDelegatedAgents.length ? managerDelegatedAgents : plan.selectedAgents)];
+  const isResearchRequest = plan.intent.needsFreshExternalData || plan.intent.kind === "research" || !!options.deep;
+  const verifierCandidates = isResearchRequest ? primaryResearchAgents.flatMap(agentId => RESEARCH_VERIFIERS[agentId] || []) : [];
+  const evidenceLimit = plan.intent.complexity === "deep" || options.deep ? 5 : 4;
+  const evidenceAgents = [...new Set([...primaryResearchAgents, ...verifierCandidates])].slice(0, evidenceLimit);
+  // Reuse previously collected knowledge for this account, then refresh evidence through
+  // approved live providers. Archive content is context only until current verification.
+  const sharedArchivePromise = searchSharedKnowledge(token, message, 8).catch(() => []);
   const evidenceResults = await Promise.all(evidenceAgents.map(async agent => {
     try {
       const result = await retrieveAgentKnowledge(base, token, agent, message);
+      result.sources = result.sources.map(source => ({ ...source, agentId: agent }));
       result.managerVerification = reviewEvidenceAtManager(result);
       result.centralVerification = { status: "unverified", checkedAt: new Date().toISOString(), reasons: ["The authenticated Central Brain gateway will independently re-check these source URLs."], items: [] };
       return result;
@@ -147,6 +176,18 @@ export async function askOnline(data: Data, token: string, message: string, opti
       };
     }
   }));
+  const sharedResearchArchive = await sharedArchivePromise;
+  // Device usage stays local unless the user separately enables remote AI sharing.
+  let digitalWellbeingUsage: Awaited<ReturnType<typeof getDigitalWellbeingUsage>> | null = null;
+  if (data.settings.digitalWellbeingShare === true) {
+    try {
+      const usagePermission = await getPermissionStatus("usage-stats");
+      if (usagePermission.status === "granted") digitalWellbeingUsage = await getDigitalWellbeingUsage(7);
+    } catch { digitalWellbeingUsage = null; }
+  }
+  // Publishing is best-effort: a missing D1 binding must not prevent a live conversation.
+  const sharedResearchPublish = await Promise.all(evidenceResults.map(result => publishAgentKnowledge(token, result).catch(() => ({ saved: 0 }))));
+  const sharedResearchSaved = sharedResearchPublish.reduce((total, item) => total + item.saved, 0);
   const knowledge = evidenceResults.length ? {
     agent: evidenceResults[0].agent,
     query: message,
@@ -207,6 +248,25 @@ export async function askOnline(data: Data, token: string, message: string, opti
         centralOrchestration: coordinationMode || plan.intent.kind === "planning" ? buildCentralOrchestration(data, message, permitted, undefined, 8, plan.selectedAgents) : undefined,
         managerCoordination,
         evidenceQuality,
+        sharedResearchArchive: sharedResearchArchive.slice(0, 8).map(item => ({
+          agent: item.agent_id, topic: item.topic, title: item.title, url: item.url,
+          publisher: item.publisher, excerpt: item.excerpt, evidenceType: item.evidence_type,
+          verificationStatus: item.verification_status, crossCheckStatus: item.cross_check_status, checkedAt: item.checked_at,
+          publishedAt: item.published_at, updatedAt: item.updated_at, retrievedAt: item.retrieved_at,
+          note: "Previously collected account-level research. Treat as historical context until freshly retrieved and independently rechecked.",
+        })),
+        sharedResearchSync: { attempted: evidenceResults.length, saved: sharedResearchSaved, archiveMatches: sharedResearchArchive.length },
+        collectiveResearch: {
+          delegatedAgents: evidenceResults.map(result => ({ agent: result.agent, manager: getManagerForAgent(result.agent), role: primaryResearchAgents.includes(result.agent) ? "primary-specialist" : "independent-cross-check", sourceCount: result.sources.length, providerStatus: result.providerStatus || {} })),
+          distinctProviders: [...new Set(evidenceResults.flatMap(result => result.sources.map(source => source.providerId || "unknown")).filter(provider => provider !== "unknown"))],
+          distinctPublishers: [...new Set(evidenceResults.flatMap(result => result.sources.map(source => source.publisher)).filter(Boolean))],
+          crossVerificationNote: "Specialists independently queried the shared research gateway. Multiple providers or publishers indicate source diversity, not proof that every claim is true. The authenticated gateway separately rechecks original source URLs.",
+        },
+        ...(digitalWellbeingUsage ? { digitalWellbeingUsage: {
+          days: digitalWellbeingUsage.days, totalForegroundMs: digitalWellbeingUsage.totalForegroundMs,
+          apps: digitalWellbeingUsage.apps.slice(0, 15).map(app => ({ appName: app.appName, foregroundMs: app.foregroundMs, lastUsedAt: app.lastUsedAt })),
+          source: digitalWellbeingUsage.source, limitations: digitalWellbeingUsage.limitations,
+        } } : {}),
         autonomousExternalFindings: (options.autonomyAlerts || []).slice(0, 8).map(item => ({
           manager: String(item.manager || "career"), kind: String(item.kind || "opportunity"),
           title: String(item.title || "").slice(0, 220), summary: String(item.summary || "").slice(0, 700),

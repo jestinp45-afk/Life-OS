@@ -4,24 +4,25 @@ import type { AgentId, Group } from "../types";
 export type SourceKind = "official" | "research" | "education" | "reference" | "integration" | "professional";
 export type KnowledgeSource = {
   id: string; name: string; url: string; kind: SourceKind;
-  agents: AgentId[]; description: string; access: "public-web" | "api-planned";
+  agents: AgentId[]; description: string; access: "public-web" | "api-connected" | "api-key-required" | "api-planned" | "catalog-only";
   update: "on-demand" | "scheduled" | "integration";
 };
 export type AgentProfile = {
   id: AgentId; name: string; area: string; description: string;
-  dataGroups: Group[]; sourceIds: string[]; safety: string;
+  dataGroups: Group[]; sourceIds: string[]; availableSourceIds: string[]; safety: string;
   capabilities: string[];
 };
 
-// Curated source directory. Knowledge retrieval is enabled through the authenticated
-// Cloudflare gateway for health, diet, study, spiritual and finance agents. Other
-// entries remain a verified-source directory until their later integration phase.
+// Curated source directory. The catalogue describes trusted/reviewed providers; it is not
+// a claim that every provider already has a dedicated live adapter. All agents can request
+// any approved source through the authenticated shared research gateway. Agent-specific
+// mappings are relevance hints, not access-control boundaries.
 export const KNOWLEDGE_SOURCES: KnowledgeSource[] = [
-  {id:"who",name:"World Health Organization",url:"https://www.who.int/",kind:"official",agents:["health","diet","sleep","wellness","activity"],description:"Public-health guidance and technical publications; PubMed evidence retrieval is enabled for relevant queries.",access:"public-web",update:"on-demand"},
+  {id:"who",name:"World Health Organization",url:"https://www.who.int/",kind:"official",agents:["health","diet","sleep","wellness","activity"],description:"Recognised public-health authority. Its web publications are a curated reference; not every WHO page has a dedicated API connector.",access:"catalog-only",update:"on-demand"},
   {id:"medlineplus",name:"MedlinePlus",url:"https://medlineplus.gov/",kind:"official",agents:["health","medication","wellness"],description:"Patient-friendly health and medicine information.",access:"public-web",update:"on-demand"},
   {id:"cdc",name:"Centers for Disease Control and Prevention",url:"https://www.cdc.gov/",kind:"official",agents:["health","diet","sleep"],description:"Public-health and prevention guidance.",access:"public-web",update:"on-demand"},
   {id:"icmr-nin",name:"ICMR–National Institute of Nutrition",url:"https://www.nin.res.in/",kind:"official",agents:["diet","health"],description:"Indian nutrition research and dietary guidance; used as a curated authority alongside indexed nutrition research.",access:"public-web",update:"on-demand"},
-  {id:"usda-fooddata",name:"USDA FoodData Central",url:"https://fdc.nal.usda.gov/",kind:"official",agents:["diet"],description:"Food composition and nutrient data.",access:"api-planned",update:"on-demand"},
+  {id:"usda-fooddata",name:"USDA FoodData Central",url:"https://fdc.nal.usda.gov/",kind:"official",agents:["diet"],description:"Food composition and nutrient data through the API when USDA_FDC_API_KEY is configured.",access:"api-key-required",update:"on-demand"},
   {id:"dailymed",name:"DailyMed",url:"https://dailymed.nlm.nih.gov/",kind:"official",agents:["medication"],description:"Official medicine labeling information.",access:"public-web",update:"on-demand"},
   {id:"fda-drugs",name:"US FDA Drugs",url:"https://www.fda.gov/drugs",kind:"official",agents:["medication"],description:"Drug safety communications and regulatory information.",access:"public-web",update:"on-demand"},
   {id:"aasm",name:"American Academy of Sleep Medicine",url:"https://aasm.org/",kind:"professional",agents:["sleep"],description:"Sleep medicine education and clinical resources.",access:"public-web",update:"on-demand"},
@@ -29,7 +30,10 @@ export const KNOWLEDGE_SOURCES: KnowledgeSource[] = [
   {id:"rbi",name:"Reserve Bank of India",url:"https://www.rbi.org.in/",kind:"official",agents:["finance","market"],description:"Indian financial, banking and monetary information; official RBI material is included in finance-agent retrieval context.",access:"public-web",update:"on-demand"},
   {id:"sebi",name:"SEBI Investor Education",url:"https://investor.sebi.gov.in/",kind:"official",agents:["finance","market"],description:"Investor education and securities-market awareness; official SEBI investor material is included in finance-agent retrieval context.",access:"public-web",update:"on-demand"},
   {id:"nism",name:"National Institute of Securities Markets",url:"https://www.nism.ac.in/",kind:"education",agents:["finance","market"],description:"Financial and securities-market education.",access:"public-web",update:"on-demand"},
-  {id:"ncbi",name:"National Center for Biotechnology Information",url:"https://www.ncbi.nlm.nih.gov/",kind:"research",agents:["study","health","diet","wellness","skincare"],description:"Biomedical literature and research databases; PubMed retrieval is enabled for health, nutrition and study queries.",access:"public-web",update:"on-demand"},
+  {id:"ncbi",name:"National Center for Biotechnology Information / PubMed",url:"https://pubmed.ncbi.nlm.nih.gov/",kind:"research",agents:["study","health","diet","wellness","skincare","sleep","medication","activity"],description:"Live PubMed E-utilities search, summary and abstract retrieval.",access:"api-connected",update:"on-demand"},
+  {id:"europepmc",name:"Europe PMC",url:"https://europepmc.org/",kind:"research",agents:["study","health","medication","diet","sleep","wellness","skincare","activity"],description:"Live Europe PMC REST search and abstract retrieval for biomedical literature.",access:"api-connected",update:"on-demand"},
+  {id:"clinicaltrials",name:"ClinicalTrials.gov",url:"https://clinicaltrials.gov/",kind:"official",agents:["health","medication","diet","sleep","wellness","skincare","activity"],description:"Live study-registry search with brief study summaries and status. Registry records do not establish efficacy.",access:"api-connected",update:"on-demand"},
+  {id:"openfda",name:"openFDA Drug Labels",url:"https://open.fda.gov/apis/drug/label/",kind:"official",agents:["health","medication"],description:"Live public FDA drug-label API search; regulatory labelling is not individual medical advice.",access:"api-connected",update:"on-demand"},
   {id:"coursera",name:"Coursera",url:"https://www.coursera.org/",kind:"education",agents:["study","career"],description:"Courses and professional learning pathways.",access:"public-web",update:"on-demand"},
   {id:"mit-ocw",name:"MIT OpenCourseWare",url:"https://ocw.mit.edu/",kind:"education",agents:["study"],description:"Open course materials and learning resources.",access:"public-web",update:"on-demand"},
   {id:"un-careers",name:"United Nations",url:"https://www.un.org/en/",kind:"official",agents:["career"],description:"UN programmes, institutions and career information.",access:"public-web",update:"on-demand"},
@@ -45,8 +49,9 @@ export const KNOWLEDGE_SOURCES: KnowledgeSource[] = [
   {id:"google-tasks",name:"Google Tasks API",url:"https://developers.google.com/tasks",kind:"integration",agents:["routine"],description:"Task integration, subject to user authorisation.",access:"api-planned",update:"integration"},
   {id:"nse",name:"National Stock Exchange of India",url:"https://www.nseindia.com/",kind:"official",agents:["market"],description:"Indian exchange information; live data access requires a permitted provider.",access:"public-web",update:"on-demand"},
   {id:"bse",name:"BSE India",url:"https://www.bseindia.com/",kind:"official",agents:["market"],description:"Indian exchange and listed-company information.",access:"public-web",update:"on-demand"},
-  {id:"crossref",name:"Crossref",url:"https://www.crossref.org/",kind:"research",agents:["documents","study"],description:"Scholarly metadata and DOI discovery.",access:"api-planned",update:"on-demand"},
-  {id:"arxiv",name:"arXiv",url:"https://arxiv.org/",kind:"research",agents:["documents","study"],description:"Open research preprints; not all papers are peer reviewed.",access:"public-web",update:"on-demand"},
+  {id:"brave-search",name:"Brave Search LLM Context",url:"https://api.search.brave.com/res/v1/llm/context",kind:"research",agents:AGENTS.map(agent => agent.id),description:"Optional universal web-research API for all 17 agents. Returns pre-extracted page snippets; Life-OS filters results to recognised public-source hosts. Requires BRAVE_SEARCH_API_KEY and may incur usage charges.",access:"api-key-required",update:"on-demand"},
+  {id:"crossref",name:"Crossref",url:"https://www.crossref.org/",kind:"research",agents:["documents","study"],description:"Live Crossref Works API metadata and DOI discovery, available to every specialist through the shared gateway.",access:"api-connected",update:"on-demand"},
+  {id:"arxiv",name:"arXiv",url:"https://arxiv.org/",kind:"research",agents:["documents","study"],description:"Live arXiv Atom API search for selected research and study agents. Preprints are not necessarily peer reviewed.",access:"api-connected",update:"on-demand"},
   {id:"owasp",name:"OWASP",url:"https://owasp.org/",kind:"professional",agents:["privacy"],description:"Application security standards and guidance.",access:"public-web",update:"on-demand"},
   {id:"nist",name:"NIST Cybersecurity Framework",url:"https://www.nist.gov/cyberframework",kind:"official",agents:["privacy"],description:"Cybersecurity risk-management guidance.",access:"public-web",update:"on-demand"},
   {id:"certin",name:"CERT-In",url:"https://www.cert-in.org.in/",kind:"official",agents:["privacy"],description:"Indian cybersecurity advisories and incident guidance.",access:"public-web",update:"on-demand"},
@@ -72,13 +77,23 @@ const SAFETY: Partial<Record<AgentId,string>> = {
 export const AGENT_REGISTRY: AgentProfile[] = AGENTS.map(a => ({
   ...a, dataGroups: GROUPS_BY_AGENT[a.id],
   sourceIds: KNOWLEDGE_SOURCES.filter(s => s.agents.includes(a.id)).map(s => s.id),
+  availableSourceIds: KNOWLEDGE_SOURCES.map(s => s.id),
   safety: SAFETY[a.id] || "Use reliable sources, state uncertainty and request approval before consequential actions.",
-  capabilities: a.id === "routine" ? ["prioritise","schedule","reschedule"] : a.id === "documents" ? ["extract","summarise","cite"] : ["explain","recommend","plan","track"],
+  capabilities: [...(a.id === "routine" ? ["prioritise","schedule","reschedule"] : a.id === "documents" ? ["extract","summarise","cite"] : ["explain","recommend","plan","track"]), "research-any-topic", "retrieve-approved-sources", "cross-verify-evidence", "share-collective-knowledge", "reuse-shared-research"],
 }));
 
 export function getAgentProfile(id?: string) {
   return AGENT_REGISTRY.find(a => a.id === id) || null;
 }
-export function getAgentSources(id?: string) {
-  return id ? KNOWLEDGE_SOURCES.filter(s => s.agents.includes(id as AgentId)) : KNOWLEDGE_SOURCES;
+/**
+ * Every specialist can access the complete approved source catalogue through the shared
+ * gateway. The `agents` field on each source remains a relevance hint for ranking and UI,
+ * not a restriction on which specialist may research it.
+ */
+export function getAgentSources(_id?: string) {
+  return KNOWLEDGE_SOURCES;
+}
+
+export function getPreferredAgentSources(id: AgentId) {
+  return KNOWLEDGE_SOURCES.filter(source => source.agents.includes(id));
 }
