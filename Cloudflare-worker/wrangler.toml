@@ -2,7 +2,7 @@ name = "life-os"
 main = "index.js"
 compatibility_date = "2025-01-01"
 
-# UTC schedule: scans four opted-in users per run in rotating order; Android delivery is separately controlled by WorkManager.
+# UTC schedule: bounded continuous research scans plus the separate autonomy/opportunity worker. Up to four due specialist topics are processed per two-hour invocation.
 [triggers]
 crons = ["0 */2 * * *"]
 
@@ -40,6 +40,21 @@ new_sqlite_classes = ["Limiter"]
 # wrangler secret put SOCIAL_TOKEN_ENCRYPTION_KEY (random secret, 32+ chars)
 # Register https://YOUR-WORKER-DOMAIN/api/social/oauth/callback as the exact
 # OAuth redirect URI in both provider developer consoles.
+
+# Phase 1C / Phase 2 shared knowledge and continuous research. This is the same D1 database.
+# Create it once, replace the ID, and uncomment the binding:
+#   npx wrangler d1 create life-os-knowledge
+#   npx wrangler d1 execute life-os-knowledge --remote --file=knowledge-schema.sql
+#   npx wrangler d1 execute life-os-knowledge --remote --file=knowledge-phase2-schema.sql
+# [[d1_databases]]
+# binding = "KNOWLEDGE_DB"
+# database_name = "life-os-knowledge"
+# database_id = "REPLACE_WITH_KNOWLEDGE_D1_DATABASE_ID"
+# Optional connectors (server-side secrets only):
+# wrangler secret put BRAVE_SEARCH_API_KEY   (universal web search; check provider pricing/credits)
+# wrangler secret put USDA_FDC_API_KEY        (FoodData Central)
+# wrangler secret put NCBI_API_KEY            (higher E-utilities throughput)
+# wrangler secret put NCBI_TOOL_EMAIL         (after registering LifeOSResearch with NCBI)
 
 # Phase 3 autonomous research. Create the D1 database, then uncomment and
 # replace the id below before deployment. The cron safely skips until this exists.
