@@ -43,7 +43,7 @@ export function planCentralRequest(data: Data, message: string, enabledGroups: G
   const subtasks: BrainSubtask[] = selectedManagers.map((managerId, index) => {
     const manager = getManagerProfile(managerId);
     const agentIds = manager.agentIds.filter(agentId => selectedAgents.includes(agentId));
-    const output: BrainSubtask["output"] = intent.needsFreshExternalData && manager.researchMode !== "local-only"
+    const output: BrainSubtask["output"] = intent.needsFreshExternalData
       ? "external-evidence"
       : intent.crossDomain ? "cross-domain-review" : "local-analysis";
     return {

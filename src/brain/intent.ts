@@ -22,7 +22,10 @@ const HINTS: Record<AgentId, Array<{ pattern: RegExp; weight: number; reason: st
   activity: [{ pattern: /\b(exercise|workout|walking|walk|stretch|meditation|meditate|breathing|yoga|mobility|physical activity)\b/i, weight: 3, reason: "daily activity and movement" }],
   market: [{ pattern: /\b(stock|stocks|share price|market|ticker|nse|bse|equity|company analysis|portfolio|investment|investing)\b/i, weight: 3, reason: "market research" }],
   digital: [{ pattern: /\b(screen time|social media|digital wellbeing|digital well-being|distraction|focus mode|phone usage)\b/i, weight: 3, reason: "digital wellbeing" }],
-  documents: [{ pattern: /\b(document|pdf|file|report|research paper|summari[sz]e|extract|citation|source review)\b/i, weight: 3, reason: "documents and research" }],
+  documents: [
+    { pattern: /\b(document|pdf|file|report|research|look up|find sources|research paper|academic paper|literature review|evidence|source review|citation|summari[sz]e|extract)\b/i, weight: 3, reason: "general research and source discovery" },
+    { pattern: /\b(latest|current|recent|up to date)\b/i, weight: 3, reason: "current information request" },
+  ],
   privacy: [{ pattern: /\b(privacy|security|permission|backup|restore|data sharing|encryption|account access)\b/i, weight: 4, reason: "privacy and security" }],
 };
 
