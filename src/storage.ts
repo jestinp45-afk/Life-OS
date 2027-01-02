@@ -263,6 +263,25 @@ export async function restore(f: File): Promise<Data> {
   return data;
 }
 
+/** Exports only the structured personal profile, encrypted with the unlocked local vault key. */
+export async function exportPersonalProfile(profile: Data["personalProfile"]) {
+  if (!key) throw Error("Unlock the local vault before exporting the personal profile.");
+  const name = `life-os-personal-profile-${today()}.json`;
+  const encrypted = JSON.stringify(await seal(JSON.stringify({ format: "life-os-personal-profile", version: 1, profile: normalisePersonalProfile(profile) }), key, salt));
+  if (Capacitor.isNativePlatform()) {
+    expectAway();
+    const { uri } = await Filesystem.writeFile({ path: name, data: encrypted, directory: Directory.Cache, encoding: Encoding.UTF8 });
+    await Share.share({ title: name, files: [uri] });
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([encrypted], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** Returns an AES-GCM encrypted snapshot for manual cloud backup. */
 export async function exportEncryptedSnapshot(d: Data) {
   if (!key) throw Error("Unlock the local vault before creating a cloud backup.");

@@ -211,6 +211,26 @@ export async function getNativeNetworkState(): Promise<{ connected: boolean; typ
   return NativeRuntime.getNetworkState();
 }
 
+/** Reads battery status where the browser exposes the Battery Status API. */
+export async function getDeviceBatteryStatus(): Promise<{ percent: number; charging: boolean; observedAt: number } | null> {
+  if (typeof navigator === "undefined") return null;
+  const batteryNavigator = navigator as Navigator & {
+    getBattery?: () => Promise<{ level: number; charging: boolean }>;
+  };
+  if (typeof batteryNavigator.getBattery !== "function") return null;
+  try {
+    const battery = await batteryNavigator.getBattery();
+    if (!Number.isFinite(battery.level)) return null;
+    return {
+      percent: Math.round(Math.max(0, Math.min(1, battery.level)) * 100),
+      charging: battery.charging === true,
+      observedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Reads app foreground-duration summaries from Android UsageStatsManager. */
 export async function getDigitalWellbeingUsage(days = 7): Promise<DigitalWellbeingUsage> {
   if (!isAndroid()) throw new Error("Digital Wellbeing usage summaries require the native Android application.");
