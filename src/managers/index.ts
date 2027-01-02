@@ -1,4 +1,4 @@
-import { AGENTS } from "../data";
+import { AGENTS } from "../agents/catalog";
 import { runAll } from "../agents/engine";
 import type { Data, AgentId, Finding, Group, Run } from "../types";
 import { MANAGER_REGISTRY, type ManagerId, type ManagerProfile } from "./registry";
