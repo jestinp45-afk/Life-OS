@@ -21,4 +21,10 @@ export const AGENTS:{id:AgentId;name:string;area:string;description:string}[]=[
 {id:"privacy",name:"Privacy & Security Guardian",area:"System",description:"Privacy, permissions, security checks and backup awareness."}];
 const day=today();
 export const initial:Data={personalProfile:createInitialPersonalProfile(),onboarding:createInitialOnboardingState(),brainRuns:[],conversations:[],autonomyPreferences:{enabled:false,topics:["youth conferences","global youth meetings","leadership summits","scholarships","volunteering","internships","nursing and healthcare conferences"],regions:["Global","India"],marketSymbols:[]},autonomyAlerts:[],tasks:[{id:"1",title:"Review today's priorities",area:"Personal",due:day,time:"08:00",priority:"high",done:false,repeat:"Daily"},{id:"2",title:"Focused learning session",area:"Study",due:day,time:"10:00",priority:"high",done:false,repeat:"None"}],checkins:[],expenses:[],income:[],budgets:[],bibleReadings:[],study:[],goals:[],prayers:[],journal:[],medications:[],meals:[],habits:[],documents:[],watchlist:[],chats:[],memory:[],feedback:[],log:[],findings:[],runs:[],automationRules:[],automationHistory:[],proactiveHistory:[],activityLogs:[],sleepLogs:[],hydration:[],actionRequests:[],actionHistory:[],socialDrafts:[],socialActivity:[],settings:{online:false,share:{tasks:false,study:false,health:false,money:false,personal:false,documents:false},profile:{about:"",tone:"Encouraging",length:"Short",language:"English",wake:"",sleep:"",focus:"",instructions:""},notifications:true,theme:"dark",name:"",adaptiveEnabled:true,voiceRate:1,voiceIndex:-1,voiceGender:"system",voiceInputLanguage:"auto",voiceOutputLanguage:"en",voicePitch:1,voiceVolume:1,voiceSilenceMs:1050,voiceContinueWhenBackground:false,saveVoiceTranscripts:true,reduceMotion:false,proactiveEnabled:true,morningTime:"07:30",eveningTime:"20:30",weeklyDay:0,weeklyTime:"18:00",voiceAutoStart:false,voiceAutoWelcome:true,manualWeatherCity:"",digitalWellbeingShare:false,continuousResearchEnabled:true}};
-export const NAV: [string, string][] = [["home", "AI Companion"], ["life", "My Life"], ["settings", "Settings"]];
+export const NAV: [string, string][] = [
+  ["home", "AI Companion"],
+  ["life", "My Life"],
+  ["intelligence", "Central Brain"],
+  ["agents", "Managers & Agents"],
+  ["settings", "Settings"],
+];

@@ -294,7 +294,6 @@ export function normalisePersonalProfile(raw: any): PersonalProfile {
     // must first become a user-confirmed fact through the normal review flow.
     if (row.source !== "user_voice" && row.source !== "user_text") return [];
     const expiresAt = typeof row.expiresAt === "string" && Number.isFinite(Date.parse(row.expiresAt)) ? row.expiresAt : new Date(Date.now() + 30 * 86400000).toISOString();
-    if (Date.parse(expiresAt) <= Date.now()) return [];
     const createdAt = typeof row.createdAt === "string" && Number.isFinite(Date.parse(row.createdAt)) ? row.createdAt : new Date().toISOString();
     return [{ id: typeof row.id === "string" ? row.id.slice(0, 100) : `profile-change-${Date.now()}`, field: row.field.slice(0, 80), agentId: ONBOARDING_AGENT_IDS.includes(row.agentId) ? row.agentId : undefined, value: row.value.trim().slice(0, 1000), source: row.source, createdAt, expiresAt, baseUpdatedAt: typeof row.baseUpdatedAt === "string" && Number.isFinite(Date.parse(row.baseUpdatedAt)) ? row.baseUpdatedAt : undefined, baseRevision: Number.isSafeInteger(row.baseRevision) && row.baseRevision > 0 ? Math.min(1000000, row.baseRevision) : undefined }];
   }) : [];
@@ -417,7 +416,21 @@ function hasConfirmedQuestionFact(question: Question, profile: PersonalProfile):
 export function getNextOnboardingQuestion(state: OnboardingState, profile: PersonalProfile, language: OnboardingLanguage = "en"): ReturnType<typeof getOnboardingQuestion> {
   const completed = new Set(state.completedQuestionIds);
   const skipped = new Set(state.skippedQuestionIds);
-  for (const question of orderedQuestions(profile)) {
+  const questions = orderedQuestions(profile).sort((a, b) => Number(Boolean(b.consentKey)) - Number(Boolean(a.consentKey)));
+  // Resolve every required category consent before asking any specialist
+  // question, so a non-sensitive question cannot jump ahead of a consent.
+  const requiredConsentKeys = [...new Set(
+    questions.filter(question => question.consentKey).map(question => question.consentKey as ConsentKey)
+  )];
+  for (const key of requiredConsentKeys) {
+    if (profile.consents[key] !== true && profile.consents[key] !== false) {
+      const consentId = CONSENT_IDS[key];
+      if (!completed.has(consentId) && !skipped.has(consentId)) {
+        return getOnboardingQuestion(consentId, language, profile);
+      }
+    }
+  }
+  for (const question of questions) {
     if (completed.has(question.id) || skipped.has(question.id) || hasConfirmedQuestionFact(question, profile)) continue;
     if (question.consentKey) {
       const consent = profile.consents[question.consentKey];
