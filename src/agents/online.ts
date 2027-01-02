@@ -15,7 +15,7 @@ import { planCentralRequest, centralBrainModelPacket, assessEvidenceQuality } fr
 import { publishAgentKnowledge, searchSharedKnowledge } from "../cloudKnowledge";
 import { syncContinuousResearch } from "../continuousResearch";
 import { getManagerForAgent } from "../managers/registry";
-import { getDigitalWellbeingUsage, getPermissionStatus } from "../nativeRuntime";
+import { getDigitalWellbeingUsage, getDeviceBatteryStatus, getPermissionStatus } from "../nativeRuntime";
 
 export const GROUPS: [Group, string, string][] = [
   ["tasks", "Tasks and habits", "Task titles, times and habit history."],
@@ -110,7 +110,7 @@ export function parseReply(raw: string): { text: string; actions: Action[] } {
   return { text: text.trim() || "No response returned.", actions };
 }
 
-export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle; autonomyAlerts?: Array<Record<string, unknown>>; brainPlan?: CentralBrainPlan } = {}) {
+export async function askOnline(data: Data, token: string, message: string, options: { agent?: AgentId; deep?: boolean; managerCycle?: ManagerCycle; autonomyAlerts?: Array<Record<string, unknown>>; brainPlan?: CentralBrainPlan; accountId?: string } = {}) {
   const base = (import.meta.env.VITE_AI_WORKER_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) throw Error("No AI server address was set when this app was built.");
   if (!token) throw Error("Sign in first.");
@@ -211,6 +211,7 @@ export async function askOnline(data: Data, token: string, message: string, opti
   const evidenceQuality = assessEvidenceQuality(knowledge);
   const brainPacket = centralBrainModelPacket(plan);
   const personalAllowed = permitted.includes("personal");
+  const deviceBattery = personalAllowed ? await getDeviceBatteryStatus().catch(() => null) : null;
   const res = await fetch(`${base}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -226,13 +227,14 @@ export async function askOnline(data: Data, token: string, message: string, opti
       evidence: knowledge,
       deep: !!options.deep || plan.intent.complexity === "deep",
       now: `${now.toDateString()} ${now.toTimeString().slice(0, 5)} (${today()})`,
+      // Personal facts travel only through the fact-level permission-filtered memory packet.
+      // Keep non-personal response-style controls here; do not duplicate profile fields.
       style: {
         tone: data.settings.profile.tone,
         length: data.settings.profile.length,
         language: data.settings.profile.language,
-        ...(personalAllowed ? { about: cut(data.settings.profile.about, 500), goals: cut(data.settings.profile.goals, 500), routine: cut(data.settings.profile.routine, 500), instructions: cut(data.settings.profile.instructions, 500), name: cut(data.settings.name, 80) } : {}),
       },
-      memory: buildMemoryContext(data, message, permitted),
+      memory: buildMemoryContext(data, message, permitted, plan.selectedAgents, options.accountId),
       history: buildConversationContinuity(data, permitted).slice(-plan.contextBudget.historyTurns),
       sharedGroups: permitted,
       memoryPolicy: {
@@ -276,16 +278,26 @@ export async function askOnline(data: Data, token: string, message: string, opti
           centralStatus: String(item.centralStatus || "unverified"), limitations: Array.isArray(item.limitations) ? item.limitations.slice(0, 6) : [],
         })),
         surroundings: personalAllowed ? data.settings.sky : undefined,
+        deviceContext: personalAllowed ? {
+          battery: deviceBattery ? { percent: deviceBattery.percent, charging: deviceBattery.charging, observedAt: new Date(deviceBattery.observedAt).toISOString() } : undefined,
+          dataSharing: "Personal data sharing is enabled by the user; only available summaries are included.",
+        } : undefined,
+        weatherContext: personalAllowed && data.settings.sky ? {
+          summary: data.settings.sky,
+          city: data.settings.manualWeatherCity || "User-selected/current location",
+          observedAt: data.settings.weatherUpdatedAt || null,
+          freshness: data.settings.weatherUpdatedAt
+            ? (Date.now() - new Date(data.settings.weatherUpdatedAt).getTime() <= 3 * 60 * 60 * 1000 ? "recent" : "may-be-stale")
+            : "timestamp-unavailable",
+          note: "Weather context is shared only when Personal data sharing is enabled; it is not a live guarantee.",
+        } : undefined,
       },
     }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw Error(body.error || `Server error ${res.status}`);
-  const verification = body.evidenceReview || knowledge?.centralVerification;
-  const verificationItems = Array.isArray(verification?.items) ? verification.items : [];
-  const verificationReasons = Array.isArray(verification?.reasons) ? verification.reasons : [];
-  const reviewText = verification
-    ? `\n\nManager preliminary review: ${knowledge?.managerVerification?.status || "unverified"}. Central Brain gateway source check: ${verification.status || "unverified"}. Rechecked ${verificationItems.length} original source(s). ${verificationReasons.slice(0, 2).join(" ")}`
-    : "";
-  return parseReply(`${body.reply || ""}${reviewText}`);
+  // Verification details are retained in the structured response and research log.
+  // They are deliberately not appended to ordinary chat: the Central Brain should
+  // communicate findings, limitations and useful updates in natural language.
+  return parseReply(String(body.reply || "").trim());
 }
