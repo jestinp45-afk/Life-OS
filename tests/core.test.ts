@@ -326,9 +326,11 @@ describe("Phases 11–13 integrated local features", () => {
 
 
 describe("integrated workspace safeguards", () => {
-  it("keeps exactly five unique primary destinations and all 17 agents unique", () => {
-    expect(NAV).toHaveLength(5);
-    expect(new Set(NAV.map(([id]) => id)).size).toBe(5);
+  it("keeps exactly three unique primary destinations and all 17 agents unique", () => {
+    // The primary navigation contract is AI Companion, My Life, and Settings.
+    // Secondary pages remain reachable within the workspace, not as top-level destinations.
+    expect(NAV).toHaveLength(3);
+    expect(new Set(NAV.map(([id]) => id)).size).toBe(3);
     expect(AGENTS).toHaveLength(17);
     expect(new Set(AGENTS.map(agent => agent.id)).size).toBe(17);
   });
