@@ -32,12 +32,15 @@ new_sqlite_classes = ["Limiter"]
 # binding = "SOCIAL_DB"
 # database_name = "life-os-social"
 # database_id = "REPLACE_WITH_D1_DATABASE_ID"
-# Run: wrangler d1 execute life-os-social --remote --file= social-schema.sql
+# Run: wrangler d1 execute life-os-social --remote --file=social-schema.sql
+# Then: wrangler d1 execute life-os-social --remote --file=phase4-schema.sql
+# Register https://YOUR-WORKER-DOMAIN/api/calendar/oauth/callback as Google OAuth redirect URI.
 # Add secrets with: wrangler secret put META_APP_ID
 # wrangler secret put META_APP_SECRET
 # wrangler secret put GOOGLE_CLIENT_ID
 # wrangler secret put GOOGLE_CLIENT_SECRET
 # wrangler secret put SOCIAL_TOKEN_ENCRYPTION_KEY (random secret, 32+ chars)
+# Google Calendar uses GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET and the calendar.events scope.
 # Register https://YOUR-WORKER-DOMAIN/api/social/oauth/callback as the exact
 # OAuth redirect URI in both provider developer consoles.
 
@@ -46,6 +49,7 @@ new_sqlite_classes = ["Limiter"]
 #   npx wrangler d1 create life-os-knowledge
 #   npx wrangler d1 execute life-os-knowledge --remote --file=knowledge-schema.sql
 #   npx wrangler d1 execute life-os-knowledge --remote --file=knowledge-phase2-schema.sql
+# Continuous research remains blocked until both files are applied and the binding is deployed.
 # [[d1_databases]]
 # binding = "KNOWLEDGE_DB"
 # database_name = "life-os-knowledge"
