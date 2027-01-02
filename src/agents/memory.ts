@@ -10,11 +10,10 @@ export function buildMemoryContext(data: Data, message: string, groups: Group[],
   if (accountId && guided && guided.ownerAccountId !== accountId) {
     return { known: [], inferred: [], unknown: ["This local profile is not linked to the current account; no profile facts or personal memories were shared."], askBeforeAssuming: true };
   }
-  // Profile facts are a separate permission boundary from operational task/health/finance data.
-  // They remain local unless the user explicitly enables Personal sharing.
-  if (data.settings.share.personal !== true) {
-    return { known: [], inferred: [], unknown: ["Personal profile and memories are not shared for this request."], askBeforeAssuming: true };
-  }
+  // Saved memories and guided profile facts have independent permission boundaries.
+  // Explicitly shareable memories may be used remotely only when their own
+  // allowRemoteUse flag is true; private and sensitive memories remain excluded.
+  // Guided profile facts are still gated individually below and by Personal sharing.
   const relevant = searchMemories(data.memory || [], message, 12);
   const messageTerms = new Set(message.toLowerCase().match(/[a-z0-9]{3,}/g) || []);
   const eligible = relevant.filter(memory => {
@@ -25,6 +24,7 @@ export function buildMemoryContext(data: Data, message: string, groups: Group[],
   });
   const requestedAgents = selectedAgents || guided?.selectedAgents || [];
   const isProfileFactAllowed = (fact: ProfileFact) => {
+    if (data.settings.share.personal !== true) return false;
     if (fact.confirmationStatus !== "confirmed") return false;
     if (!fact.access?.allowCentralBrain || !fact.access?.allowRemoteUse) return false;
     // A shared request can involve several agents. Only include a fact when every
