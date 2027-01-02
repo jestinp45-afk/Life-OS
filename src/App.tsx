@@ -20,7 +20,7 @@ import { Findings, Setting } from "./parts";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { total, uid } from "./util";
 import More from "./More";
-import type { Data, AgentId, Task, Action, Profile, ProfileFact, PersonalProfile, AutonomyAlert } from "./types";
+import type { Data, OnboardingState, AgentId, Task, Action, Profile, ProfileFact, PersonalProfile, AutonomyAlert } from "./types";
 import { getWeather, getWeatherForCity } from "./integrations";
 import { createMemory, normaliseMemory, searchMemories, upsertMemory, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
@@ -1187,7 +1187,7 @@ export default function App() {
       await stopRecognitionForOnboardingPrompt();
       const nextProfile = { ...profile, facts: { ...profile.facts } };
       const pending = state.pendingConfirmation;
-      const nextState = { ...state, currentQuestionId: undefined, pendingConfirmation: undefined };
+      const nextState: OnboardingState = { ...state, currentQuestionId: undefined, pendingConfirmation: undefined };
       if (control === "yes" && pending?.questionId === "preferred-name") {
         nextState.skippedQuestionIds = state.skippedQuestionIds.filter(id => id !== "preferred-name");
         nextProfile.facts.preferredName = makeProfileFact(pending.value, pending.source, { confirmed: true });
@@ -1911,7 +1911,7 @@ export default function App() {
                 <button className="companion-context-card" onClick={() => void send("Summarise my latest reports, insights and important findings.")}><span className="context-icon"><ChartNoAxesCombined size={17}/></span><b>Insights</b><strong>{d.findings.length}</strong><small>Recorded findings</small></button>
                 <button className="companion-context-card" onClick={() => void send("Show and review my saved global opportunities.")}><span className="context-icon"><Bookmark size={17}/></span><b>Opportunities</b><strong>{savedOpportunities.length}</strong><small>Saved listings</small></button>
               </div>
-              <GlobalOpportunities opportunities={opportunityCandidates} savedIds={savedOpportunityIds} remindedIds={(d.opportunityReminders||[]).map(item=>item.opportunityId)} canRefresh={Boolean(authSession?.access_token && autonomyServiceActive)} refreshing={opportunityRefreshing} scanStatus={opportunityScanStatus} onRefresh={() => void refreshGlobalOpportunities()} onSave={saveOpportunity} onReminder={toggleOpportunityReminder} />
+              <GlobalOpportunities opportunities={opportunityCandidates} savedIds={savedOpportunityIds} remindedIds={(d.opportunityReminders||[]).map(item=>item.opportunityId)} canRefresh={Boolean(authSession?.access_token && autonomyServiceActive)} refreshing={opportunityRefreshing} scanStatus={opportunityScanStatus} onRefresh={() => void refreshGlobalOpportunities()} onConfigure={() => setPage("agents")} onSave={saveOpportunity} onReminder={toggleOpportunityReminder} />
 
               <div className="companion-workspace card">
                 <div><small className="eyebrow">YOUR PERSONAL WORKSPACE</small><h2>Life areas, in one place</h2><p className="muted">Manage the records behind your Companion's guidance. You never need to choose or message an individual agent.</p></div>
