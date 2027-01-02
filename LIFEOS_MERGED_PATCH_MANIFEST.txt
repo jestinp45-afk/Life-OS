@@ -1,0 +1,46 @@
+LIFE-OS COMBINED PHASES 1–5 PATCH
+====================================
+
+Purpose
+-------
+One merged patch combining the supplied Phase 1–4 consolidation, Phase 5A–D
+guided voice onboarding, and Phase 5E–H profile/privacy/quality work.
+
+Apply this ZIP ONCE at the project root. Do not apply the three source ZIPs
+separately or re-apply any phase patch afterwards.
+
+Merge precedence
+----------------
+1. Consolidated Phases 1–4
+2. Phase 5A–D
+3. Phase 5E–H
+
+This precedence is intentional: Phase 5E–H supersedes shared Phase 5A–D
+versions of App.tsx, types.ts, onboarding.ts, agents/memory.ts and the
+Phase 5 onboarding test. Phase 5A–D supplies data.ts, storage.ts and
+styles.css, which are not replaced by Phase 5E–H. The consolidated
+Phases 1–4 patch supplies the shared Worker, Android runtime, voice,
+autonomy, integration and research files not superseded by later phases.
+
+Archive contents
+----------------
+Only project files that are new or replacement patch files, plus this
+manifest, QA report and combined integration guide. Paths are relative to
+the project root. No full application, user database, encrypted vault,
+credentials, build output or node_modules are included.
+
+Preserve existing user data and configuration. Back up the project and
+encrypted data before applying.
+
+Environment setup still required
+--------------------------------
+- Install project dependencies, then run the complete tests and production
+  build in the full repository.
+- Provision Cloudflare D1 databases and apply the documented schemas in
+  the correct order. Never deploy placeholder database IDs.
+- Configure provider OAuth secrets, callback URLs, permissions and approvals.
+- Sync/build Android and validate microphone, speech recognition, TTS,
+  foreground/background and permission behaviour on a physical device.
+
+See LIFEOS_MERGED_QA_REPORT.md for the checks actually performed and the
+checks that remain blocked.
