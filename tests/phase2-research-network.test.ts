@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENTS } from "../src/data";
-import { getAgentSources, KNOWLEDGE_SOURCES } from "../src/agents/registry";
+import { AGENT_REGISTRY, getAgentSources, getPreferredAgentSources, KNOWLEDGE_SOURCES } from "../src/agents/registry";
 import { reviewEvidenceAtManager } from "../src/agents/knowledge";
-import { DEFAULT_RESEARCH_SUBSCRIPTIONS, Limiter, retrieveEvidence, sanitiseResearchQuery } from "../Cloudflare-worker/index.js";
+import { DEFAULT_RESEARCH_SUBSCRIPTIONS, Limiter, retrieveEvidence, sanitiseResearchQuery, getAgentResearchProviders } from "../Cloudflare-worker/index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -11,12 +11,24 @@ function json(data: unknown, status = 200) {
 }
 
 describe("Phase 2 — collective research network", () => {
-  it("exposes the complete approved source directory to every registered specialist", () => {
+  it("exposes only each specialist's mapped sources while preserving universal research providers", () => {
     expect(AGENTS).toHaveLength(17);
-    for (const agent of AGENTS) {
-      expect(getAgentSources(agent.id)).toHaveLength(KNOWLEDGE_SOURCES.length);
-      expect(getAgentSources(agent.id).some(source => source.id === "brave-search")).toBe(true);
+    for (const agent of AGENT_REGISTRY) {
+      const mapped = getAgentSources(agent.id);
+      expect(mapped.length).toBeGreaterThan(0);
+      expect(mapped).toEqual(getPreferredAgentSources(agent.id));
+      expect(mapped.some(source => source.id === "openalex")).toBe(true);
+      expect(mapped.some(source => source.id === "crossref")).toBe(true);
+      expect(agent.availableSourceIds.every(id => agent.sourceIds.includes(id))).toBe(true);
+      expect(agent.availableSourceIds.every(id => !["catalog-only", "api-key-required", "api-planned", "device-local"].includes(KNOWLEDGE_SOURCES.find(source => source.id === id)?.access || ""))).toBe(true);
+      expect(mapped.some(source => source.id === "brave-search")).toBe(true);
+      expect(getAgentResearchProviders(agent.id)).toContain("openalex");
+      expect(getAgentResearchProviders(agent.id)).toContain("crossref");
     }
+    expect(getAgentResearchProviders("privacy")).toContain("nist-nvd");
+    expect(getAgentResearchProviders("privacy")).not.toContain("arxiv");
+    expect(getAgentResearchProviders("relationships")).toContain("pubmed");
+    expect(getAgentSources().length).toBe(KNOWLEDGE_SOURCES.length);
   });
 
   it("redacts common direct identifiers and credentials before external research queries", () => {
@@ -59,6 +71,7 @@ describe("Phase 2 — collective research network", () => {
       const url = String(input);
       if (url.includes("api.openalex.org")) return json({ results: [{ id: "https://openalex.org/W1", title: "Research result", publication_year: 2026 }] });
       if (url.includes("api.crossref.org")) return json({ message: { items: [{ DOI: "10.1000/example", title: ["Crossref result"], publisher: "Example Publisher", type: "journal-article" }] } });
+      if (url.includes("services.nvd.nist.gov")) return json({ vulnerabilities: [] });
       return json({});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -68,7 +81,8 @@ describe("Phase 2 — collective research network", () => {
     expect(result.researchAccess).toBe("universal-approved-gateway");
     expect(result.sources.some(source => source.providerId === "openalex")).toBe(true);
     expect(result.sources.some(source => source.providerId === "crossref")).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.mappedProviders).toContain("nist-nvd");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("retrieves specialist evidence and filters optional universal web search to approved hosts", async () => {

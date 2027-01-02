@@ -15,12 +15,14 @@ describe("Phase 1 foundation", () => {
     expect(managerAgentCoverageIsValid()).toBe(true);
   });
 
-  it("gives every specialist access to the complete approved source directory", () => {
+  it("maps relevant sources and distinguishes active providers from references", () => {
     expect(AGENT_REGISTRY).toHaveLength(17);
     for (const agent of AGENT_REGISTRY) {
-      expect(agent.availableSourceIds).toHaveLength(KNOWLEDGE_SOURCES.length);
-      expect(getAgentSources(agent.id)).toHaveLength(KNOWLEDGE_SOURCES.length);
-      expect(getPreferredAgentSources(agent.id).length).toBeGreaterThan(0);
+      expect(agent.availableSourceIds.every(id => agent.sourceIds.includes(id))).toBe(true);
+      expect(agent.availableSourceIds.every(id => !["catalog-only", "api-key-required", "api-planned", "device-local"].includes(KNOWLEDGE_SOURCES.find(source => source.id === id)?.access || ""))).toBe(true);
+      expect(getAgentSources(agent.id)).toEqual(getPreferredAgentSources(agent.id));
+      expect(getAgentSources(agent.id).map(source => source.id)).toContain("openalex");
+      expect(getAgentSources(agent.id).map(source => source.id)).toContain("crossref");
     }
   });
 
