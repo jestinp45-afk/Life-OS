@@ -1,4 +1,4 @@
-import { AGENTS } from "../data";
+import { AGENTS } from "../agents/catalog";
 import type { AgentId, Group } from "../types";
 
 export type SourceKind = "official" | "research" | "education" | "reference" | "integration" | "professional";

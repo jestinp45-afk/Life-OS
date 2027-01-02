@@ -1,5 +1,5 @@
 // Offline "agents": fixed rules over the data you enter. No AI model and no network.
-import { AGENTS } from "../data";
+import { AGENTS } from "../agents/catalog";
 import { addDays, isToday, thisMonth, toDateTime, today } from "../dates";
 import { buildPatterns } from "../patterns";
 import { buildPersonalIntelligence } from "./intelligence";
