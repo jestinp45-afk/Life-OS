@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, Bot, CalendarDays, HeartPulse, Wallet, GraduationCap, BookOpen, Users, Files, ChartNoAxesCombined, Settings, Plus, Send, Download, Trash2, Pencil, Apple, Pill, Moon, Smile, BriefcaseBusiness, Smartphone, FileText, X, Bell, BellOff, Activity, Mic, MicOff, CloudSun, Search, Home, LayoutDashboard, Sparkles, Wifi, WifiOff, LogIn, LogOut, ShieldCheck, History, PlusCircle, Square, Bookmark, Target, ClipboardList, Volume2 } from "lucide-react";
 import { AGENTS, NAV, initial } from "./data";
-import { load, save, backup, restore, clearData, expectAway, secureStore } from "./storage";
+import { load, save, backup, exportPersonalProfile, restore, clearData, expectAway, secureStore } from "./storage";
 import { runAll, brainReply, byPriority } from "./agents/engine";
 import { buildPersonalIntelligence, feedbackForReply } from "./agents/intelligence";
 import { buildProactiveBrief, buildProactiveConversation, buildProactiveDashboard, type ProactiveKind } from "./agents/proactive";
@@ -20,9 +20,9 @@ import { Findings, Setting } from "./parts";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { total, uid } from "./util";
 import More from "./More";
-import type { Data, AgentId, Task, Action, Profile, AutonomyAlert } from "./types";
+import type { Data, AgentId, Task, Action, Profile, ProfileFact, PersonalProfile, AutonomyAlert } from "./types";
 import { getWeather, getWeatherForCity } from "./integrations";
-import { createMemory, normaliseMemory, searchMemories, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
+import { createMemory, normaliseMemory, searchMemories, upsertMemory, type MemoryCategory, type MemoryScope, memoryLabel } from "./memory";
 import { buildAdaptiveSummary } from "./adaptive";
 import { startVoiceSession, resolveSpeechLanguage } from "./voice";
 import { getPermissionStatus, requestPermission, startNativeVoiceSession, stopNativeVoiceSession, pauseNativeVoiceSession, addNativeVoiceSessionListener, scheduleNativeBackgroundMaintenance, configureNativeAutonomySync, stopNativeAutonomySync, getVoiceAudioCapabilities, isNativeAndroid, type PermissionName } from "./nativeRuntime";
@@ -34,7 +34,7 @@ import SocialMedia from "./SocialMedia";
 import AutonomyCenter from "./AutonomyCenter";
 import ResearchCenter from "./ResearchCenter";
 import GlobalOpportunities from "./GlobalOpportunities";
-import { getAutonomyDeviceToken, getAutonomyPreferences, getAutonomyAlerts, saveAutonomyPreferences, runAutonomyNow } from "./autonomyService";
+import { getAutonomyDeviceToken, getAutonomyPreferences, getAutonomyAlerts, getAutonomyStatus, saveAutonomyPreferences, runAutonomyNow, type AutonomyDiscoveryStatus } from "./autonomyService";
 import { askOnline } from "./agents/online";
 import { planCentralRequest, createBrainRunRecord } from "./brain";
 import { opportunityReminderTime } from "./opportunityUtils";
@@ -43,9 +43,18 @@ import { uploadEncryptedCloudBackup, restoreEncryptedCloudBackup } from "./cloud
 import CompanionOrb from "./CompanionOrb";
 import CompanionDailyBrief from "./CompanionDailyBrief";
 import CompanionVoiceSettings from "./CompanionVoiceSettings";
+import CalendarIntegration from "./CalendarIntegration";
+import SystemReadiness from "./SystemReadiness";
 import { discoverCompanionVoices, resolveOutputLanguage, selectedVoiceIndex, setVoiceProfile, type CompanionVoice } from "./companionVoice";
 import type { VoiceAudioCapabilities } from "./voiceAudio";
-import { outputActivityFromSpeechProgress, shouldStopVoiceOnBackground } from "./voiceAudio";
+import { outputActivityFromSpeechProgress, shouldStopVoiceOnBackground, parseVoiceControlCommand, shouldAcceptVoiceInterruption } from "./voiceAudio";
+import {
+  classifyOnboardingControl, createInitialOnboardingState, createInitialPersonalProfile, recordProfileConsent,
+  getNextOnboardingQuestion, getNextSkippedQuestion, getOnboardingQuestion,
+  extractExplicitCoreFacts, getOnboardingConsentPrompt, languageSettings, makeProfileFact, onboardingLanguageFromProfile, onboardingQuestionCount,
+  resolveOnboardingLanguage, selectedAgentsFromAnswer, setProfileConsent, parseExplicitProfileUpdate, parseExplicitAgentProfileUpdate, queueProfileChange, resolveProfileChange, isProfileChangeStale, isSafeProfileValue, buildProfileQualityReport, getStaleProfileFacts, reviewProfileFact, deleteProfileFact, recordProfileAudit, auditProfileFactChanges, containsCredentialLikeValue, PROFILE_AGENT_GROUPS,
+} from "./onboarding";
+import type { OnboardingLanguage, OnboardingSource } from "./onboarding";
 
 const icons: any = { home: Sparkles, life: LayoutDashboard, intelligence: BrainCircuit, agents: Bot, settings: Settings };
 const mark = (log: string[] | undefined, date: string, on: boolean) => [...(log || []).filter(x => x !== date), ...(on ? [date] : [])].slice(-90);
@@ -83,9 +92,12 @@ export default function App() {
   const onlineActive = authReady && Boolean(authSession) && d.settings.online && onlineWorkerReady;
   const autonomyServiceActive = authReady && Boolean(authSession) && onlineWorkerReady;
   const [q, setQ] = useState("");
+  const [onboardingAnswer, setOnboardingAnswer] = useState("");
+  const [profileFactDrafts, setProfileFactDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [opportunityRefreshing, setOpportunityRefreshing] = useState(false);
+  const [opportunityScanStatus, setOpportunityScanStatus] = useState<AutonomyDiscoveryStatus | null>(null);
   const [filter, setFilter] = useState("All");
   const [modal, setModal] = useState<Kind | "">("");
   const [form, setForm] = useState<any>({});
@@ -103,10 +115,11 @@ export default function App() {
   const [weatherCity, setWeatherCity] = useState(d.settings.manualWeatherCity || "");
   const [managerCycle, setManagerCycle] = useState<ManagerCycle>(() => runAssistantManagers(d));
   const [autonomyBootstrapReady, setAutonomyBootstrapReady] = useState(false);
-  const [permissionRequest, setPermissionRequest] = useState<{ permission: PermissionName; source: "startup" | "settings" | "voice" | "weather" } | null>(null);
+  const [permissionRequest, setPermissionRequest] = useState<{ permission: PermissionName; source: "startup" | "settings" | "voice" | "weather" | "onboarding" } | null>(null);
   const [permissionRequestBusy, setPermissionRequestBusy] = useState(false);
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const speakingRef = useRef(false);
   const [supportedVoices, setSupportedVoices] = useState<CompanionVoice[]>([]);
   const [supportedVoiceLanguages, setSupportedVoiceLanguages] = useState<string[]>([]);
   const [previewingVoice, setPreviewingVoice] = useState(false);
@@ -138,15 +151,23 @@ export default function App() {
   const busyRef = useRef(false);
   const voiceQueueRef = useRef<string[]>([]);
   const voiceSendRef = useRef<(text: string, language: string) => void>(() => {});
-  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); if (active) { setVoicePaused(false); setVoiceError(""); } if (!active) { setSpeaking(false); setLiveTranscript(""); setVoiceInputLevel(0); setVoiceOutputLevel(0); } };
+  const setVoiceActive = (active: boolean) => { voiceActiveRef.current = active; setListening(active); if (active) { setVoicePaused(false); setVoiceError(""); } if (!active) { speakingRef.current = false; setSpeaking(false); setLiveTranscript(""); setVoiceInputLevel(0); setVoiceOutputLevel(0); } };
   const intelligence = buildPersonalIntelligence(d);
   const proactiveDashboard = buildProactiveDashboard(d);
-  const activeNavPage = page === "life" || page === "insights" ? "home" : page;
-  const pageTitle = page === "home" ? "AI Companion" : page === "intelligence" ? "Central Brain" : page === "agents" ? "Managers & Agents" : page === "life" ? "Personal workspace" : page === "insights" ? "Progress & insights" : "Settings";
+  const activeNavPage = page === "life" || page === "insights" || page === "intelligence" || page === "agents" ? (page === "life" ? "life" : "home") : page;
+  const pageTitle = page === "home" ? "AI Companion" : page === "intelligence" ? "Central Brain" : page === "agents" ? "Managers & Agents" : page === "life" ? "My Life" : page === "insights" ? "Progress & insights" : "Settings";
   const companionOrbState = voiceError && !listening ? "error" : voicePaused && !listening ? "paused" : speaking ? "responding" : busy ? "thinking" : listening ? "listening" : "idle";
   const companionOrbLabel = voiceError && !listening ? "Voice needs attention" : voicePaused && !listening ? "Voice paused · tap to resume" : speaking ? "Responding" : busy ? "Thinking through your request" : listening ? "Listening for your voice" : "Ready when you are";
   const companionOrbLevel = speaking ? (voiceOutputLevel || outputActivityFromSpeechProgress(speechPosition, speakingText.length)) : listening ? voiceInputLevel : busy ? 0.42 : voicePaused ? 0.08 : 0.16;
   const dailyBrief = proactiveDashboard.brief;
+  const onboardingState = d.onboarding || createInitialOnboardingState();
+  const personalProfile = d.personalProfile || createInitialPersonalProfile();
+  const onboardingLanguage = onboardingLanguageFromProfile(d.settings.profile.language || "English");
+  const activeOnboardingQuestion = getOnboardingQuestion(onboardingState.currentQuestionId, onboardingLanguage, personalProfile);
+  const profileQuality = buildProfileQualityReport(personalProfile, onboardingState);
+  const staleProfileFacts = getStaleProfileFacts(personalProfile);
+  const profileAccountMismatch = Boolean(authSession?.user?.id && personalProfile.ownerAccountId && personalProfile.ownerAccountId !== authSession.user.id);
+  const onboardingBlocksConversation = onboardingState.status === "not_started" || onboardingState.status === "awaiting_consent" || onboardingState.status === "in_progress";
   const activeConversationId = d.settings.activeConversationId || d.conversations?.[0]?.id || "main-conversation";
   const activeChats = [...d.chats.filter(message => (message.conversationId || "legacy-conversation") === activeConversationId), ...ephemeralChats.filter(message => message.conversationId === activeConversationId)].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const orderedConversations = [...(d.conversations || [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -183,6 +204,17 @@ export default function App() {
     });
     return () => { active = false; stop(); };
   }, []);
+  useEffect(() => {
+    const accountId = authSession?.user?.id;
+    if (!accountId) return;
+    setData(current => {
+      const profile = current.personalProfile || createInitialPersonalProfile();
+      if (profile.ownerAccountId) return current;
+      const now = new Date().toISOString();
+      const linked = recordProfileAudit({ ...profile, ownerAccountId: accountId, accountBoundAt: now }, { action: "access_changed", field: "account_binding", actor: "system", detail: "The local profile was associated with its first authenticated account." }, now);
+      return { ...current, personalProfile: linked };
+    });
+  }, [authSession?.user?.id]);
   useEffect(() => save(d), [d]);
   useEffect(() => {
     const cycle = runAssistantManagers(d);
@@ -348,6 +380,36 @@ export default function App() {
 
   const patch = (x: Partial<Data>) => setData(a => ({ ...a, ...x }));
   const settings = (x: Partial<Data["settings"]>) => setData(a => ({ ...a, settings: { ...a.settings, ...x } }));
+  const changeGuidedFact = (agentId: AgentId | undefined, field: string, changes: Partial<ProfileFact>) => setData(current => {
+    const profile = current.personalProfile || createInitialPersonalProfile();
+    const now = new Date().toISOString();
+    const previous = agentId ? profile.agentProfiles[agentId]?.[field] : profile.facts[field];
+    if (!previous) return current;
+    const updated = { ...previous, ...changes, createdAt: previous.createdAt, revision: (previous.revision || 1) + 1, updatedAt: now, lastReviewedAt: now };
+    let next: PersonalProfile;
+    if (agentId) next = { ...profile, agentProfiles: { ...profile.agentProfiles, [agentId]: { ...(profile.agentProfiles[agentId] || {}), [field]: updated } } };
+    else next = { ...profile, facts: { ...profile.facts, [field]: updated } };
+    const action = changes.retentionPolicy !== undefined ? "retention_changed" : changes.access !== undefined ? "access_changed" : "fact_updated";
+    next = recordProfileAudit(next, { action, field, agentId, source: "user_text", detail: action === "access_changed" ? "Per-fact access permissions changed." : action === "retention_changed" ? "Per-fact retention preference changed." : "Profile detail manually corrected." }, now);
+    return { ...current, personalProfile: next };
+  });
+  const saveGuidedFactValue = (agentId: AgentId | undefined, field: string, fact: ProfileFact, draftKey: string) => {
+    const value = String(profileFactDrafts[draftKey] ?? fact.value).trim().slice(0, 1000);
+    if (!value) { setToast("A profile detail cannot be saved as an empty value. Delete it instead."); return; }
+    if (!isSafeProfileValue(value)) { setToast("For your safety, Life-OS will not save passwords, OTPs, access tokens, card details or government-ID numbers in your profile."); return; }
+    const updated = makeProfileFact(value, "user_text", {
+      sensitive: fact.sensitivity === "sensitive", consentKey: fact.consentKey, confirmed: true,
+      allowedAgents: fact.access.allowedAgents, allowedGroups: fact.access.allowedGroups,
+      allowCentralBrain: fact.access.allowCentralBrain, allowRemoteUse: fact.access.allowRemoteUse,
+      purpose: fact.access.purpose, retentionPolicy: fact.retentionPolicy, expiresAt: fact.expiresAt,
+    });
+    changeGuidedFact(agentId, field, updated);
+    setProfileFactDrafts(current => { const next = { ...current }; delete next[draftKey]; return next; });
+    setToast("Profile detail corrected and confirmed.");
+  };
+  const updateGuidedFactAccess = (agentId: AgentId | undefined, field: string, access: ProfileFact["access"]) => {
+    changeGuidedFact(agentId, field, { access });
+  };
   const createConversation = () => {
     if (busyRef.current) { setToast("Wait until the current reply is complete before starting a new conversation."); return; }
     const id = uid();
@@ -419,20 +481,25 @@ export default function App() {
     patch({ opportunityReminders: [...current, { id: `opportunity:${item.id}`, opportunityId: item.id, title: item.title, deadline, reminderAt: reminderAt.toISOString(), notificationId }] });
     setToast(d.settings.notifications ? "Application-deadline reminder saved on this device." : "Reminder saved. Enable notifications in Settings to schedule its delivery.");
   };
+  useEffect(() => {
+    const token = authSession?.access_token;
+    if (!token || !autonomyServiceActive) { setOpportunityScanStatus(null); return; }
+    let active = true;
+    getAutonomyStatus(token).then(status => { if (active) setOpportunityScanStatus(status.discovery); }).catch(() => { if (active) setOpportunityScanStatus(null); });
+    return () => { active = false; };
+  }, [authSession?.access_token, autonomyServiceActive]);
+
   const refreshGlobalOpportunities = async () => {
     const token = authSession?.access_token;
     if (!token || !autonomyServiceActive) {
       setToast("Sign in and configure the Life-OS research service before scanning official opportunity sources.");
       return;
     }
-    if (!d.autonomyPreferences?.enabled) {
-      setToast("Enable Background Opportunity Discovery in Managers & Agents before running a research scan.");
-      setPage("agents");
-      return;
-    }
+    // A one-off scan is separate from the user's opt-in to recurring monitoring.
     setOpportunityRefreshing(true);
     try {
       const result = await runAutonomyNow(token);
+      setOpportunityScanStatus(result.scanStatus || null);
       const alerts = await getAutonomyAlerts(token);
       setData(current => {
         const merged = new Map((current.autonomyAlerts || []).map(item => [item.id, item] as const));
@@ -449,6 +516,7 @@ export default function App() {
   const stopSpeechOutput = async () => {
     speechPlaybackTokenRef.current += 1;
     await TextToSpeech.stop().catch(() => {});
+    speakingRef.current = false;
     setSpeaking(false);
     setPreviewingVoice(false);
     setSpeechPosition(0);
@@ -460,12 +528,13 @@ export default function App() {
       }
     }, 0);
   };
-  const speakText = async (text: string) => {
+  const speakText = async (text: string, languageOverride?: string) => {
     const token = ++speechPlaybackTokenRef.current;
     setSpeakingText(text);
     speakingTextRef.current = text;
     setSpeechPosition(0);
     setVoiceOutputLevel(0.42);
+    speakingRef.current = true;
     setSpeaking(true);
     try {
       // Voice discovery may still be running during the first welcome. Resolve it
@@ -478,7 +547,7 @@ export default function App() {
         setSupportedVoiceLanguages(catalog.languages);
       }
       if (token !== speechPlaybackTokenRef.current) return;
-      const preferredLanguage = d.settings.voiceOutputLanguage || "en";
+      const preferredLanguage = languageOverride || d.settings.voiceOutputLanguage || "en";
       const outputLanguage = resolveOutputLanguage(
         availableVoices,
         preferredLanguage,
@@ -498,6 +567,7 @@ export default function App() {
       if (token === speechPlaybackTokenRef.current) setToast("Voice playback is unavailable. Check the installed TTS engine and language pack.");
     } finally {
       if (token === speechPlaybackTokenRef.current) {
+        speakingRef.current = false;
         setSpeaking(false); setVoiceOutputLevel(0);
         if (voiceActiveRef.current && !busyRef.current) {
           const next = voiceQueueRef.current.shift();
@@ -511,6 +581,7 @@ export default function App() {
     setSpeakingText("This is a preview of your selected Life-OS Companion voice.");
     setSpeechPosition(0);
     setVoiceOutputLevel(0.42);
+    speakingRef.current = true;
     setSpeaking(true);
     setPreviewingVoice(true);
     try {
@@ -525,7 +596,7 @@ export default function App() {
     } catch {
       if (token === speechPlaybackTokenRef.current) setToast("This voice preview could not be played by the current TTS engine.");
     } finally {
-      if (token === speechPlaybackTokenRef.current) { setSpeaking(false); setPreviewingVoice(false); setVoiceOutputLevel(0); }
+      if (token === speechPlaybackTokenRef.current) { speakingRef.current = false; setSpeaking(false); setPreviewingVoice(false); setVoiceOutputLevel(0); }
     }
   };
   const installSystemVoices = async () => {
@@ -571,7 +642,72 @@ export default function App() {
 
   const send = async (preset?: string, options: { agent?: AgentId; deep?: boolean; transient?: boolean } = {}) => {
     const msg = (preset ?? q).trim();
+    if (onboardingBlocksConversation) { setToast("Please finish, pause, postpone or decline the optional profile questions before starting a normal conversation."); return; }
     if (!msg || busyRef.current) return;
+    if (containsCredentialLikeValue(msg)) {
+      const warning = "For your safety, I will not process or store passwords, OTPs, access tokens, card details or government-ID numbers. Please remove those details and send your message again.";
+      setToast(warning);
+      if (voiceActiveRef.current) void speakText(warning);
+      setQ("");
+      return;
+    }
+    const profile = d.personalProfile || createInitialPersonalProfile();
+    const pendingProfileChange = profile.pendingChanges[0];
+    const profileDecision = pendingProfileChange ? classifyOnboardingControl(msg) : null;
+    if (pendingProfileChange && (profileDecision === "yes" || profileDecision === "no")) {
+      if (isProfileChangeStale(profile, pendingProfileChange)) {
+        setData(current => ({ ...current, personalProfile: resolveProfileChange(profile, pendingProfileChange.id, false) }));
+        setToast("That proposed change was out of date, so I kept your latest saved detail. Please state the update again if it is still correct.");
+        setQ("");
+        return;
+      }
+      const nextProfile = resolveProfileChange(profile, pendingProfileChange.id, profileDecision === "yes");
+      const acceptedValue = profileDecision === "yes" ? pendingProfileChange.value : undefined;
+      const profileFieldSetting: Record<string, keyof Profile> = { goals: "goals", routine: "routine", interests: "interests" };
+      const settingsProfileField = profileFieldSetting[pendingProfileChange.field];
+      setData(current => ({
+        ...current,
+        personalProfile: nextProfile,
+        ...(pendingProfileChange.field === "preferredName" && acceptedValue ? { settings: { ...current.settings, name: acceptedValue } } : {}),
+        ...(settingsProfileField && acceptedValue ? { settings: { ...current.settings, profile: { ...current.settings.profile, [settingsProfileField]: acceptedValue } } } : {}),
+      }));
+      setQ("");
+      const response = profileDecision === "yes"
+        ? `Confirmed. I updated your ${pendingProfileChange.field.replace(/([A-Z])/g, " $1")} in your profile.`
+        : `Okay. I kept the existing ${pendingProfileChange.field.replace(/([A-Z])/g, " $1")} and discarded the suggested change.`;
+      setToast(response);
+      if (voiceActiveRef.current) void speakText(response);
+      return;
+    }
+    const explicitProfileUpdate = parseExplicitProfileUpdate(msg) || parseExplicitAgentProfileUpdate(msg);
+    if (explicitProfileUpdate) {
+      const source: OnboardingSource = voiceActiveRef.current ? "user_voice" : "user_text";
+      const result = queueProfileChange(profile, explicitProfileUpdate, source);
+      if (result.changed || result.proposal) {
+        const settingsProfileField: Record<string, keyof Profile> = { goals: "goals", routine: "routine", interests: "interests" };
+        const fieldSetting = settingsProfileField[explicitProfileUpdate.field];
+        setData(current => ({
+          ...current,
+          personalProfile: result.profile,
+          ...(result.changed && !explicitProfileUpdate.agentId && explicitProfileUpdate.field === "preferredName" ? { settings: { ...current.settings, name: explicitProfileUpdate.value } } : {}),
+          ...(result.changed && !explicitProfileUpdate.agentId && fieldSetting ? { settings: { ...current.settings, profile: { ...current.settings.profile, [fieldSetting]: explicitProfileUpdate.value } } } : {}),
+        }));
+        setQ("");
+        const previousFact = explicitProfileUpdate.agentId
+          ? profile.agentProfiles[explicitProfileUpdate.agentId]?.[explicitProfileUpdate.field]
+          : profile.facts[explicitProfileUpdate.field];
+        const response = result.proposal
+          ? `I heard a possible update to your ${explicitProfileUpdate.field.replace(/([A-Z])/g, " $1")}: “${explicitProfileUpdate.value}”. Your saved detail is “${previousFact?.value || ""}”. Should I replace it? Reply yes or no, or review the pending change in Settings.`
+          : `Updated your ${explicitProfileUpdate.field.replace(/([A-Z])/g, " $1")} in your local profile. It remains private unless you separately enable its sharing permissions.`;
+        setToast(response);
+        if (voiceActiveRef.current) void speakText(response);
+        return;
+      }
+      const response = `Your saved ${explicitProfileUpdate.field.replace(/([A-Z])/g, " $1")} already matches that information.`;
+      setToast(response);
+      if (voiceActiveRef.current) void speakText(response);
+      return;
+    }
     const messageShare = onlineActive ? ["online-chat", ...sharedGroups(d, options.agent)] : [];
     const startedAt = Date.now();
     const brainPlan = planCentralRequest(d, msg, sharedGroups(d, options.agent), options.agent);
@@ -631,7 +767,7 @@ export default function App() {
         const requestData = options.transient
           ? { ...d, chats: [...d.chats, ...ephemeralChats.filter(message => message.conversationId === conversationId), userMessage] }
           : d;
-        const result = await askOnline(requestData, authSession.access_token, msg, { ...options, brainPlan, managerCycle: currentManagerCycle, autonomyAlerts: autonomousFindings });
+        const result = await askOnline(requestData, authSession.access_token, msg, { ...options, brainPlan, managerCycle: currentManagerCycle, autonomyAlerts: autonomousFindings, accountId: authSession.user.id });
         reply = result.text;
         suggestions = result.actions;
         assistantShare = messageShare;
@@ -727,7 +863,10 @@ export default function App() {
     if (chat?.actions?.find((x: Action) => x.id === action.id)?.status !== undefined) return a;
     const chats = a.chats.map(c => c.id === chatId ? { ...c, actions: c.actions.map((x: Action) => x.id === action.id ? { ...x, status: approve ? "added" : "skipped" } : x) } : c);
     if (!approve) return { ...a, chats };
-    if (action.type === "memory") return { ...a, chats, memory: [{ id: uid(), text: action.text, category: "other", scope: "private", createdAt: new Date().toISOString(), origin: "assistant_suggested", certainty: "needs_confirmation", sensitive: false, allowRemoteUse: false }, ...a.memory] };
+    if (action.type === "memory") {
+      const candidate = { id: uid(), text: action.text, category: "other" as const, scope: "private" as const, createdAt: new Date().toISOString(), origin: "assistant_suggested" as const, certainty: "needs_confirmation" as const, sensitive: false, allowRemoteUse: false };
+      return { ...a, chats, memory: upsertMemory(a.memory, candidate).memories };
+    }
     if (action.type === "record") {
       const next = { ...a, chats, [action.list]: [{ id: uid(), ...action.data }, ...a[action.list]] };
       const found = runAll(next, [action.agent]).flatMap(r => r.findings).map(f => `${f.title}: ${f.detail}`).join("\n");
@@ -803,23 +942,7 @@ export default function App() {
     catch (error) { setIntegrationStatus(error instanceof Error ? error.message : String(error)); }
     finally { setIntegrationBusy(false); }
   };
-  voiceSendRef.current = (text, language) => {
-    voiceLanguageRef.current = language;
-    if (busyRef.current || speaking) { voiceQueueRef.current.push(text); return; }
-    // Navigation phrases are handled locally; other speech is sent to Central Brain.
-    const command = text.trim().toLowerCase();
-    const destinations: Array<[RegExp, string, string]> = [
-      [/^(open|go to|show) (home|dashboard|ai companion|companion|chat)$/, "home", "AI Companion"],
-      [/^(open|go to|show) (planner|my life|tasks)$/, "life", "My Life"],
-      [/^(open|go to|show) (settings)$/, "settings", "Settings"],
-      [/^(open|go to|show) (central brain|intelligence)$/, "intelligence", "Central Brain"],
-      [/^(open|go to|show) (insights|reports)$/, "insights", "Insights"],
-    ];
-    const destination = destinations.find(([pattern]) => pattern.test(command));
-    if (destination) { setPage(destination[1]); setToast(`Opening ${destination[2]}.`); return; }
-    void send(text, { transient: d.settings.saveVoiceTranscripts === false });
-  };
-  const activateVoice = async (allowPermissionPrompt: boolean) => {
+  const activateVoice = async (allowPermissionPrompt: boolean, inputLanguageOverride?: string) => {
     if (voiceActiveRef.current) return;
     voicePauseRequestedRef.current = false;
     setVoiceError("");
@@ -835,15 +958,24 @@ export default function App() {
       if (welcomeSpeechPromiseRef.current) await welcomeSpeechPromiseRef.current.catch(() => {});
       // The Android microphone foreground service is started only while the app is visible.
       await startNativeVoiceSession();
-      const inputPreference = d.settings.voiceInputLanguage || "auto";
+      const inputPreference = inputLanguageOverride || d.settings.voiceInputLanguage || "auto";
       voiceLanguageRef.current = inputPreference === "auto" ? resolveSpeechLanguage(d.settings.profile.language, navigator.language) : inputPreference;
       const inputLabel = inputPreference === "auto" ? "Auto detect" : ({ "en-IN": "English", "ml-IN": "Malayalam", "hi-IN": "Hindi", "ta-IN": "Tamil" } as Record<string, string>)[inputPreference] || inputPreference;
       setVoiceActive(true);
       setToast("Voice conversation is active. Speak naturally; you can interrupt the assistant at any time.");
       voiceStopRef.current = startVoiceSession({
-        onText: (text, language) => { setLiveTranscript(""); voiceSendRef.current(text, language); },
+        onText: (text, language, confidence) => {
+          setLiveTranscript("");
+          if (speakingRef.current && !shouldAcceptVoiceInterruption(text, speakingTextRef.current, confidence)) {
+            setVoiceInputLevel(0.12);
+            return;
+          }
+          if (speakingRef.current) void stopSpeechOutput();
+          voiceSendRef.current(text, language);
+        },
         onPartialText: text => setLiveTranscript(text),
-        onSpeechStart: () => { setVoiceInputLevel(0.72); if (voiceActiveRef.current) void stopSpeechOutput(); },
+        // Do not stop TTS on raw sound activity. Require a transcript with usable confidence first.
+        onSpeechStart: () => { setVoiceInputLevel(0.42); },
         onAudioLevel: level => setVoiceInputLevel(level),
         onLanguage: language => { voiceLanguageRef.current = language; },
         onError: message => {
@@ -873,6 +1005,343 @@ export default function App() {
       await stopNativeVoiceSession().catch(() => {});
     }
   };
+  const stopRecognitionForOnboardingPrompt = async () => {
+    if (voiceActiveRef.current) {
+      voiceQueueRef.current = [];
+      voicePauseRequestedRef.current = true;
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setVoiceActive(false);
+      await stopNativeVoiceSession().catch(() => {});
+      setVoicePaused(false);
+    }
+  };
+
+  const promptOnboardingQuestion = async (questionId: string, startListening: boolean, profileOverride?: Data["personalProfile"], languageOverride?: OnboardingLanguage) => {
+    const state = d.onboarding || createInitialOnboardingState();
+    const profile = profileOverride || d.personalProfile || createInitialPersonalProfile();
+    const language = languageOverride || onboardingLanguageFromProfile(d.settings.profile.language || "English");
+    const question = getOnboardingQuestion(questionId, language, profile);
+    if (!question) { setToast("That onboarding question is no longer available. You can continue to Life-OS."); return; }
+    setData(current => {
+      const onboarding = current.onboarding || createInitialOnboardingState();
+      return {
+        ...current,
+        onboarding: {
+          ...onboarding,
+          status: "in_progress",
+          currentQuestionId: questionId,
+          lastPromptAt: new Date().toISOString(),
+          askedQuestionIds: onboarding.askedQuestionIds.includes(questionId) ? onboarding.askedQuestionIds : [...onboarding.askedQuestionIds, questionId].slice(-100),
+        },
+      };
+    });
+    await stopRecognitionForOnboardingPrompt();
+    const speechLocale = languageSettings(language);
+    await speakText(question.text, speechLocale.output);
+    if (startListening) {
+      const permission = await getPermissionStatus("microphone").catch(() => null);
+      if (permission?.status === "granted") await activateVoice(false, speechLocale.input);
+      else setToast("The question is ready. Enable microphone access to answer by voice, or type your answer below.");
+    }
+  };
+
+  const startOnboardingVoice = async (questionId?: string) => {
+    const profile = d.personalProfile || createInitialPersonalProfile();
+    const state = d.onboarding || createInitialOnboardingState();
+    const next = questionId || state.currentQuestionId || getNextOnboardingQuestion(state, profile, onboardingLanguage)?.id;
+    if (!next) { setData(current => ({ ...current, onboarding: { ...(current.onboarding || createInitialOnboardingState()), status: "completed", currentQuestionId: undefined } })); return; }
+    setData(current => ({ ...current, onboarding: { ...(current.onboarding || createInitialOnboardingState()), status: "in_progress", currentQuestionId: next, consent: "accepted" } }));
+    const permission = await getPermissionStatus("microphone").catch(() => null);
+    if (permission?.status === "granted") {
+      await promptOnboardingQuestion(next, true);
+    } else if (permission?.status === "permanently-denied" || permission?.canAskAgain === false) {
+      setToast("Microphone access is blocked. You can still complete each onboarding question by typing, or allow the microphone in Android Settings.");
+      await promptOnboardingQuestion(next, false);
+    } else if (!permission || permission.status === "unavailable") {
+      setToast("Voice input is unavailable on this device. You can complete the same questions by typing.");
+      await promptOnboardingQuestion(next, false);
+    } else {
+      setPermissionRequest({ permission: "microphone", source: "onboarding" });
+    }
+  };
+
+  const finishOrAdvanceOnboarding = async (nextState: Data["onboarding"], nextProfile: Data["personalProfile"], continueVoice: boolean, settingsChange?: Partial<Data["settings"]>) => {
+    const state = nextState || createInitialOnboardingState();
+    const beforeProfile = d.personalProfile || createInitialPersonalProfile();
+    let profile = auditProfileFactChanges(beforeProfile, nextProfile || createInitialPersonalProfile());
+    if (JSON.stringify(beforeProfile.selectedAgents) !== JSON.stringify(profile.selectedAgents)) {
+      profile = recordProfileAudit(profile, { action: "access_changed", field: "selectedAgents", actor: "user", detail: "The user changed the specialist areas included in their profile setup." });
+    }
+    if (state.mode === "returning") {
+      state.status = "completed";
+      state.currentQuestionId = undefined;
+      state.pendingConfirmation = undefined;
+      profile = recordProfileAudit(profile, { action: "onboarding_completed", actor: "system", detail: "One optional profile follow-up was completed." });
+      setData(current => ({ ...current, onboarding: state, personalProfile: profile, ...(settingsChange ? { settings: { ...current.settings, ...settingsChange } } : {}) }));
+      await speakText("Thank you. I have updated your profile. We can continue our conversation now.");
+      if (continueVoice) await activateVoice(false);
+      return;
+    }
+    const next = getNextOnboardingQuestion(state, profile, onboardingLanguageFromProfile(settingsChange?.profile?.language || d.settings.profile.language || "English"));
+    if (!next) {
+      state.status = "completed";
+      state.currentQuestionId = undefined;
+      state.pendingConfirmation = undefined;
+      profile = recordProfileAudit(profile, { action: "onboarding_completed", actor: "system", detail: "Guided profile interview completed or all eligible questions were resolved." });
+      setData(current => ({ ...current, onboarding: state, personalProfile: profile, ...(settingsChange ? { settings: { ...current.settings, ...settingsChange } } : {}) }));
+      const summaryItems = [profile.facts.preferredName?.value && `I will call you ${profile.facts.preferredName.value}`, profile.facts.preferredLanguage?.value && `your language is ${profile.facts.preferredLanguage.value}`, profile.facts.currentStudyWork?.value && `your current study or work: ${profile.facts.currentStudyWork.value}`, profile.facts.goals?.value && `your priorities: ${profile.facts.goals.value}`].filter(Boolean);
+      await stopRecognitionForOnboardingPrompt();
+      await speakText(`Thank you. Your guided profile setup is complete. ${summaryItems.join(". ")}. You can review or update your details in Settings. Let's begin our conversation.`);
+      if (continueVoice) await activateVoice(false);
+      return;
+    }
+    state.status = "in_progress";
+    state.currentQuestionId = next.id;
+    state.askedQuestionIds = state.askedQuestionIds.includes(next.id) ? state.askedQuestionIds : [...state.askedQuestionIds, next.id].slice(-100);
+    setData(current => ({ ...current, onboarding: state, personalProfile: profile, ...(settingsChange ? { settings: { ...current.settings, ...settingsChange } } : {}) }));
+    await promptOnboardingQuestion(next.id, continueVoice, profile, onboardingLanguageFromProfile(settingsChange?.profile?.language || d.settings.profile.language || "English"));
+  };
+
+  const handleOnboardingAnswer = async (answer: string, source: OnboardingSource, _language?: string) => {
+    const state = d.onboarding || createInitialOnboardingState();
+    const profile = d.personalProfile || createInitialPersonalProfile();
+    const questionId = state.currentQuestionId;
+    if (!questionId || state.status !== "in_progress") return;
+    const wasVoiceActive = source === "user_voice" || voiceActiveRef.current;
+    setOnboardingAnswer("");
+    const question = getOnboardingQuestion(questionId, onboardingLanguage, profile);
+    if (!question) return;
+    const control = classifyOnboardingControl(answer);
+
+    if (control === "later" || control === "stop") {
+      await stopRecognitionForOnboardingPrompt();
+      const nextState = { ...state, status: "paused" as const };
+      const pausedProfile = recordProfileAudit(profile, { action: "onboarding_paused", actor: "user", detail: "The user paused guided profile questions." });
+      setData(current => ({ ...current, onboarding: nextState, personalProfile: pausedProfile }));
+      await speakText(control === "later" ? "Of course. Your progress is saved. You can resume the profile questions whenever you are ready." : "Onboarding stopped. Your completed answers are saved, and you can continue with Life-OS now.");
+      return;
+    }
+
+    if (control === "no" && question.sensitive && question.kind !== "consent") {
+      await stopRecognitionForOnboardingPrompt();
+      const completedState = {
+        ...state,
+        completedQuestionIds: [...new Set([...state.completedQuestionIds, questionId])],
+        skippedQuestionIds: state.skippedQuestionIds.filter(id => id !== questionId),
+        currentQuestionId: undefined,
+        pendingConfirmation: undefined,
+      };
+      await finishOrAdvanceOnboarding(completedState, profile, wasVoiceActive);
+      return;
+    }
+
+    if (control === "skip" || !String(answer || "").trim()) {
+      await stopRecognitionForOnboardingPrompt();
+      const skippedQuestionIds = state.mode === "returning"
+        ? state.skippedQuestionIds.filter(id => id !== questionId)
+        : state.skippedQuestionIds.includes(questionId) ? state.skippedQuestionIds : [...state.skippedQuestionIds, questionId].slice(-100);
+      const nextState = {
+        ...state,
+        skippedQuestionIds,
+        currentQuestionId: undefined,
+        pendingConfirmation: undefined,
+      };
+      if (state.pendingConfirmation?.questionId === "preferred-name") {
+        const nextProfile = { ...profile, facts: { ...profile.facts } };
+        delete nextProfile.facts.preferredName;
+        await finishOrAdvanceOnboarding(nextState, nextProfile, wasVoiceActive);
+      } else {
+        await finishOrAdvanceOnboarding(nextState, profile, wasVoiceActive);
+      }
+      return;
+    }
+
+    if (question.kind === "consent") {
+      if (control !== "yes" && control !== "no") {
+        await stopRecognitionForOnboardingPrompt();
+        await speakText("Please answer yes or no. You can also say skip or later.");
+        if (wasVoiceActive) await activateVoice(false);
+        return;
+      }
+      await stopRecognitionForOnboardingPrompt();
+      const nextProfile = recordProfileConsent(profile, question.consentKey!, control === "yes" ? "granted" : "denied");
+      const nextState = {
+        ...state,
+        completedQuestionIds: control === "yes" ? [...new Set([...state.completedQuestionIds, questionId])] : state.completedQuestionIds,
+        skippedQuestionIds: control === "no" ? [...new Set([...state.skippedQuestionIds, questionId])] : state.skippedQuestionIds,
+        currentQuestionId: undefined,
+      };
+      await finishOrAdvanceOnboarding(nextState, nextProfile, wasVoiceActive);
+      return;
+    }
+
+    if (question.kind === "confirmation") {
+      if (control !== "yes" && control !== "no") {
+        await stopRecognitionForOnboardingPrompt();
+        const confirmation = getOnboardingQuestion(questionId, onboardingLanguage, profile);
+        if (confirmation) await speakText(confirmation.text);
+        if (wasVoiceActive) await activateVoice(false);
+        return;
+      }
+      await stopRecognitionForOnboardingPrompt();
+      const nextProfile = { ...profile, facts: { ...profile.facts } };
+      const pending = state.pendingConfirmation;
+      const nextState = { ...state, currentQuestionId: undefined, pendingConfirmation: undefined };
+      if (control === "yes" && pending?.questionId === "preferred-name") {
+        nextState.skippedQuestionIds = state.skippedQuestionIds.filter(id => id !== "preferred-name");
+        nextProfile.facts.preferredName = makeProfileFact(pending.value, pending.source, { confirmed: true });
+        nextState.completedQuestionIds = [...new Set([...state.completedQuestionIds, "preferred-name"] )];
+        await finishOrAdvanceOnboarding(nextState, nextProfile, wasVoiceActive, { name: pending.value });
+      } else {
+        delete nextProfile.facts.preferredName;
+        nextState.currentQuestionId = "preferred-name";
+        setData(current => ({ ...current, personalProfile: nextProfile, onboarding: nextState }));
+        await promptOnboardingQuestion("preferred-name", wasVoiceActive, nextProfile);
+      }
+      return;
+    }
+
+    const value = String(answer || "").trim().slice(0, 1000);
+    if (!value) return;
+    if (!isSafeProfileValue(value)) {
+      await stopRecognitionForOnboardingPrompt();
+      await speakText("For your safety, please do not share passwords, OTPs, access tokens, card details or government identification numbers. I will not save that answer. Please give a different answer, or skip this question.");
+      if (wasVoiceActive) await activateVoice(false);
+      return;
+    }
+    await stopRecognitionForOnboardingPrompt();
+    if (questionId === "preferred-name") {
+      const pendingFact = makeProfileFact(value, source, { confirmed: false });
+      const nextProfile = { ...profile, facts: { ...profile.facts, preferredName: pendingFact } };
+      const nextState = { ...state, pendingConfirmation: { questionId: "preferred-name", value, source }, currentQuestionId: "confirm:preferred-name" };
+      setData(current => ({ ...current, personalProfile: nextProfile, onboarding: nextState }));
+      await promptOnboardingQuestion("confirm:preferred-name", wasVoiceActive, nextProfile);
+      return;
+    }
+
+    let nextProfile = profile;
+    let settingsChange: Partial<Data["settings"]> | undefined;
+    const fact = makeProfileFact(value, source, { sensitive: question.sensitive, consentKey: question.consentKey, agentId: question.agentId, purpose: question.agentId ? `Profile context for ${question.agentId}` : `Core profile context for ${question.field}` });
+    const facts = { ...profile.facts };
+    const additionalFacts = extractExplicitCoreFacts(value);
+    for (const [field, extraValue] of Object.entries(additionalFacts)) {
+      if (field !== question.field && !facts[field]) facts[field] = makeProfileFact(extraValue, source);
+    }
+    if (question.agentId) {
+      nextProfile = {
+        ...profile,
+        facts,
+        agentProfiles: {
+          ...profile.agentProfiles,
+          [question.agentId]: { ...(profile.agentProfiles[question.agentId] || {}), [question.field || "context"]: fact },
+        },
+      };
+    } else {
+      facts[question.field || questionId] = fact;
+      nextProfile = { ...profile, facts };
+      if (questionId === "preferred-language") {
+        const selectedLanguage = resolveOnboardingLanguage(value, "en");
+        const language = languageSettings(selectedLanguage);
+        facts.preferredLanguage = makeProfileFact(language.label, source);
+        settingsChange = {
+          profile: { ...d.settings.profile, language: language.label },
+          voiceInputLanguage: language.input,
+          voiceOutputLanguage: language.output,
+        };
+      } else if (questionId === "personalise-areas") {
+        nextProfile.selectedAgents = selectedAgentsFromAnswer(value);
+      }
+    }
+    const nextState = {
+      ...state,
+      completedQuestionIds: [...new Set([...state.completedQuestionIds, questionId])],
+      skippedQuestionIds: state.skippedQuestionIds.filter(id => id !== questionId),
+      currentQuestionId: undefined,
+      pendingConfirmation: undefined,
+    };
+    await finishOrAdvanceOnboarding(nextState, nextProfile, wasVoiceActive, settingsChange);
+  };
+
+  const acceptOnboarding = async () => {
+    const state = { ...(d.onboarding || createInitialOnboardingState()), consent: "accepted" as const, status: "in_progress" as const, mode: "initial" as const };
+    const profile = d.personalProfile || createInitialPersonalProfile();
+    const next = getNextOnboardingQuestion(state, profile, onboardingLanguage);
+    if (!next) {
+      setData(current => ({ ...current, onboarding: { ...state, status: "completed", currentQuestionId: undefined } }));
+      return;
+    }
+    state.currentQuestionId = next.id;
+    state.askedQuestionIds = [...new Set([...state.askedQuestionIds, next.id])];
+    setData(current => ({ ...current, onboarding: state }));
+    await startOnboardingVoice(next.id);
+  };
+
+  const deferOnboarding = () => {
+    const state = { ...(d.onboarding || createInitialOnboardingState()), status: "deferred" as const, currentQuestionId: undefined };
+    setData(current => ({ ...current, onboarding: state }));
+    void stopRecognitionForOnboardingPrompt();
+    setToast("Profile setup postponed. You can start it later from Settings.");
+  };
+
+  const declineOnboarding = () => {
+    const state = { ...(d.onboarding || createInitialOnboardingState()), status: "declined" as const, consent: "declined" as const, currentQuestionId: undefined };
+    setData(current => ({ ...current, onboarding: state }));
+    void stopRecognitionForOnboardingPrompt();
+    setToast("You can use Life-OS without guided profile setup. Nothing was collected.");
+  };
+
+  const continueWithoutOnboarding = () => {
+    const state = { ...(d.onboarding || createInitialOnboardingState()), status: "paused" as const };
+    const profile = recordProfileAudit(d.personalProfile || createInitialPersonalProfile(), { action: "onboarding_paused", actor: "user", detail: "The user paused guided profile questions." });
+    setData(current => ({ ...current, onboarding: state, personalProfile: profile }));
+    void stopRecognitionForOnboardingPrompt();
+  };
+
+  const resumeOnboarding = async () => {
+    const state = d.onboarding || createInitialOnboardingState();
+    const profile = d.personalProfile || createInitialPersonalProfile();
+    const next = state.currentQuestionId || getNextOnboardingQuestion(state, profile, onboardingLanguage)?.id;
+    if (!next) {
+      setData(current => ({ ...current, onboarding: { ...(current.onboarding || createInitialOnboardingState()), status: "completed", currentQuestionId: undefined } }));
+      return;
+    }
+    setData(current => ({ ...current, onboarding: { ...state, consent: "accepted", status: "in_progress", currentQuestionId: next } }));
+    await startOnboardingVoice(next);
+  };
+
+  const startGuidedOnboardingFromSettings = () => {
+    const existing = d.onboarding || createInitialOnboardingState();
+    const state = { ...existing, status: existing.consent === "accepted" ? "paused" as const : "awaiting_consent" as const, currentQuestionId: existing.currentQuestionId };
+    setData(current => ({ ...current, onboarding: state }));
+    setPage("home");
+    if (existing.consent === "accepted") void resumeOnboarding();
+    else void speakText(getOnboardingConsentPrompt(onboardingLanguageFromProfile(d.settings.profile.language || "English")));
+  };
+
+  voiceSendRef.current = (text, language) => {
+    if (d.onboarding?.status === "in_progress" && d.onboarding.currentQuestionId) {
+      void handleOnboardingAnswer(text, "user_voice", language);
+      return;
+    }
+    const voiceControl = parseVoiceControlCommand(text);
+    if (voiceControl === "stop") { void endVoiceConversation(); return; }
+    if (voiceControl === "pause") { if (voiceActiveRef.current) void toggleVoice(); return; }
+    if (voiceControl === "resume") { if (!voiceActiveRef.current) void activateVoice(false); return; }
+    if (busyRef.current || speaking) { voiceQueueRef.current.push(text); return; }
+    const command = text.trim().toLowerCase();
+    const destinations: Array<[RegExp, string, string]> = [
+      [/^(open|go to|show) (home|dashboard|ai companion|companion|chat)$/, "home", "AI Companion"],
+      [/^(open|go to|show) (planner|my life|tasks)$/, "life", "My Life"],
+      [/^(open|go to|show) (settings)$/, "settings", "Settings"],
+      [/^(open|go to|show) (central brain|intelligence)$/, "intelligence", "Central Brain"],
+      [/^(open|go to|show) (insights|reports)$/, "insights", "Insights"],
+    ];
+    const destination = destinations.find(([pattern]) => pattern.test(command));
+    if (destination) { setPage(destination[1]); setToast(`Opening ${destination[2]}.`); return; }
+    void send(text, { transient: d.settings.saveVoiceTranscripts === false });
+  };
+
   const toggleVoice = async () => {
     if (voiceActiveRef.current) {
       // Pause the conversation without leaving the recognizer or TTS running.
@@ -975,15 +1444,20 @@ export default function App() {
         startupSpecialPermissionAwaitingRef.current = false;
       }
       if (result.status !== "granted") {
-        if (pending.permission === "microphone") settings({ voiceAutoStart: false });
+        if (pending.permission === "microphone" && pending.source !== "onboarding") settings({ voiceAutoStart: false });
+        if (pending.permission === "microphone" && pending.source === "onboarding") {
+          const questionId = d.onboarding?.currentQuestionId;
+          if (questionId) await promptOnboardingQuestion(questionId, false);
+        }
         if (pending.permission === "notifications") settings({ notifications: false });
         setToast(result.explanation || `${pending.permission} access was not granted. You can retry from Permissions & External Access.`);
       } else if (pending.permission === "microphone") {
         if (pending.source === "startup") {
-          // Request microphone access as part of the all-relevant-permissions setup,
-          // but do not silently enable always-on startup listening.
           settings({ voiceAutoStart: startupMicrophoneAutoStartRef.current });
           startupMicrophoneGrantedRef.current = startupMicrophoneAutoStartRef.current;
+        } else if (pending.source === "onboarding") {
+          const questionId = d.onboarding?.currentQuestionId;
+          if (questionId) await promptOnboardingQuestion(questionId, true);
         } else {
           settings({ voiceAutoStart: true });
           await activateVoice(false);
@@ -1012,7 +1486,12 @@ export default function App() {
   const cancelPermissionRequest = () => {
     const pending = permissionRequest;
     setPermissionRequest(null);
-    if (pending?.permission === "microphone") settings({ voiceAutoStart: false });
+    if (pending?.permission === "microphone" && pending.source !== "onboarding") settings({ voiceAutoStart: false });
+    if (pending?.permission === "microphone" && pending.source === "onboarding") {
+      const questionId = d.onboarding?.currentQuestionId;
+      if (questionId) void promptOnboardingQuestion(questionId, false);
+      setToast("Microphone access was not requested. You can type your answer instead.");
+    }
     if (pending?.permission === "notifications") settings({ notifications: false });
     if (pending?.permission === "location") setIntegrationStatus("Location permission was not requested. Enter a city below to check weather without location access.");
     if (pending?.source === "startup") {
@@ -1022,21 +1501,59 @@ export default function App() {
     }
   };
 
-  // Keep startup calm: the opening line is intentionally short and is not inserted
-  // into the conversation history as an unsolicited paragraph.
+  // The welcome is followed by a consent-first, one-question-at-a-time profile interview.
+  // No microphone is activated until the user chooses to begin voice onboarding.
   useEffect(() => {
     if (!draftRead || !authReady || startupGreetingStartedRef.current) return;
     startupGreetingStartedRef.current = true;
     const cycle = runAssistantManagers(d);
     setManagerCycle(cycle);
-    const greeting = `Welcome back${d.settings.name ? `, ${d.settings.name}` : ""}. I'm ready when you are.`;
-    if (d.settings.voiceAutoWelcome !== false) {
-      const speak = speakText(greeting).then(() => undefined).catch(() => undefined);
-      const safetyTimeout = new Promise<void>(resolve => window.setTimeout(resolve, 12000));
-      welcomeSpeechPromiseRef.current = Promise.race([speak, safetyTimeout]);
-    } else {
-      welcomeSpeechPromiseRef.current = Promise.resolve();
-    }
+    const onboarding = d.onboarding || createInitialOnboardingState();
+    const profile = d.personalProfile || createInitialPersonalProfile();
+    const language = onboardingLanguageFromProfile(d.settings.profile.language || "English");
+    const hour = new Date().getHours();
+    const greeting = language === "ml"
+      ? (onboarding.status === "not_started" ? "നമസ്കാരം. Life-OS-ലേക്ക് സ്വാഗതം. ഞാൻ Central Brain ആണ്, നിങ്ങളുടെ വ്യക്തിഗത സഹായി." : `വീണ്ടും സ്വാഗതം${d.settings.name ? `, ${d.settings.name}` : ""}. ഞാൻ സഹായിക്കാൻ തയ്യാറാണ്.`)
+      : language === "hi"
+        ? (onboarding.status === "not_started" ? "नमस्कार। Life-OS में आपका स्वागत है। मैं Central Brain हूँ, आपका व्यक्तिगत सहायक।" : `वापस स्वागत है${d.settings.name ? `, ${d.settings.name}` : ""}। मैं आपकी सहायता के लिए तैयार हूँ।`)
+        : language === "ta"
+          ? (onboarding.status === "not_started" ? "வணக்கம். Life-OS-க்கு வரவேற்கிறேன். நான் Central Brain, உங்கள் தனிப்பட்ட உதவியாளர்." : `மீண்டும் வரவேற்கிறேன்${d.settings.name ? `, ${d.settings.name}` : ""}. உதவ நான் தயாராக இருக்கிறேன்.`)
+          : onboarding.status === "not_started"
+            ? `${hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"}. Welcome to Life-OS. I'm Central Brain, your personal assistant.`
+            : `${hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"}${d.settings.name ? `, ${d.settings.name}` : ""}. Welcome back. I'm ready when you are.`;
+    const sequence = async () => {
+      if (d.settings.voiceAutoWelcome !== false) await speakText(greeting);
+      if (onboarding.status === "not_started" || onboarding.status === "awaiting_consent") {
+        setData(current => ({ ...current, onboarding: { ...(current.onboarding || createInitialOnboardingState()), status: "awaiting_consent" } }));
+        // The first question is an onboarding consent prompt, not a health-consent request.
+        await speakText(getOnboardingConsentPrompt(language));
+        return;
+      }
+      if (onboarding.status === "in_progress" && onboarding.currentQuestionId) {
+        const question = getOnboardingQuestion(onboarding.currentQuestionId, language, profile);
+        if (question) await speakText(`We can continue where we left off. ${question.text}`);
+        return;
+      }
+      if (onboarding.status === "paused" && onboarding.consent === "accepted" && onboarding.currentQuestionId) {
+        const question = getOnboardingQuestion(onboarding.currentQuestionId, language, profile);
+        if (question) await speakText(`Your profile questions are paused. You can resume with this question: ${question.text}`);
+        return;
+      }
+      if (onboarding.status === "completed" && onboarding.consent === "accepted") {
+        const last = onboarding.lastReturnPromptAt ? Date.parse(onboarding.lastReturnPromptAt) : 0;
+        const canPrompt = !last || Date.now() - last >= 24 * 60 * 60 * 1000;
+        const nextSkipped = canPrompt ? getNextSkippedQuestion(onboarding, profile) : undefined;
+        if (nextSkipped) {
+          const nextState = { ...onboarding, status: "in_progress" as const, mode: "returning" as const, currentQuestionId: nextSkipped, lastReturnPromptAt: new Date().toISOString(), askedQuestionIds: [...new Set([...onboarding.askedQuestionIds, nextSkipped])] };
+          setData(current => ({ ...current, onboarding: nextState }));
+          const question = getOnboardingQuestion(nextSkipped, language, profile);
+          if (question) await speakText(`One optional profile detail may help me support you better. ${question.text}`);
+        }
+      }
+    };
+    const speak = sequence().then(() => undefined).catch(() => undefined);
+    const safetyTimeout = new Promise<void>(resolve => window.setTimeout(resolve, 15000));
+    welcomeSpeechPromiseRef.current = Promise.race([speak, safetyTimeout]);
   }, [draftRead, authReady]);
 
   // Build a contextual, one-at-a-time permission queue after the welcome is visible.
@@ -1047,11 +1564,12 @@ export default function App() {
     void (async () => {
       const queue: Array<{ permission: PermissionName; source: "startup" }> = [];
       let microphoneGranted = false;
-      const autoStartVoice = d.settings.voiceAutoStart === true;
+      const onboardingPending = ["awaiting_consent", "in_progress"].includes((d.onboarding || createInitialOnboardingState()).status);
+      const autoStartVoice = d.settings.voiceAutoStart === true && !onboardingPending;
       startupMicrophoneAutoStartRef.current = autoStartVoice;
       const microphone = await getPermissionStatus("microphone").catch(() => null);
       if (microphone?.status === "granted") microphoneGranted = autoStartVoice;
-      else if (microphone?.status === "not-requested") queue.push({ permission: "microphone", source: "startup" });
+      else if (microphone?.status === "not-requested" && autoStartVoice) queue.push({ permission: "microphone", source: "startup" });
       else if (autoStartVoice) {
         settings({ voiceAutoStart: false });
         if (microphone) setToast("Automatic voice is paused because microphone access is denied or blocked. You can retry in Settings → Permissions & External Access.");
@@ -1095,7 +1613,10 @@ export default function App() {
 
   const addMemory = () => {
     if (!memo.trim()) return;
-    patch({ memory: [createMemory(memo, memoCategory, memoScope, { sensitive: memoSensitive, purpose: memoPurpose }), ...d.memory] }); setMemo(""); setMemoPurpose(""); setMemoSensitive(false);
+    const result = upsertMemory(d.memory, createMemory(memo, memoCategory, memoScope, { sensitive: memoSensitive, purpose: memoPurpose }));
+    patch({ memory: result.memories });
+    setToast(result.updatedExisting ? "Updated the existing memory instead of creating a duplicate." : "Memory saved in your encrypted local vault.");
+    setMemo(""); setMemoPurpose(""); setMemoSensitive(false);
   };
   const editMemory = (row: any) => {
     const next = prompt("Edit this memory", String(row.text || ""));
@@ -1104,6 +1625,54 @@ export default function App() {
     patch({ memory: d.memory.map((item: any) => item.id === row.id ? { ...normaliseMemory(item), text: next.trim().slice(0, 1000), updatedAt: new Date().toISOString() } : item) });
   };
 
+  const deleteGuidedFact = (agentId: AgentId | undefined, field: string) => {
+    setData(current => {
+      const profile = current.personalProfile || createInitialPersonalProfile();
+      const next = deleteProfileFact(profile, field, agentId);
+      return { ...current, personalProfile: next, ...(!agentId && field === "preferredName" ? { settings: { ...current.settings, name: "" } } : {}) };
+    });
+    setProfileFactDrafts(current => { const next = { ...current }; delete next[`${agentId || "core"}:${field}`]; return next; });
+  };
+  const renderProfileFact = (agentId: AgentId | undefined, field: string, fact: ProfileFact) => {
+    const draftKey = `${agentId || "core"}:${field}`;
+    const sensitiveConsentGranted = !fact.sensitivity || fact.sensitivity !== "sensitive" || (fact.consentKey ? personalProfile.consents[fact.consentKey] === true : false);
+    return <div className="profile-fact-card" key={draftKey}>
+      <div className="profile-fact-edit-row">
+        <label className="grow">{agentId ? `${AGENTS.find(item => item.id === agentId)?.name || agentId} · ${field}` : field.replace(/([A-Z])/g, " $1").replace(/-/g, " ")}
+          <input value={profileFactDrafts[draftKey] ?? fact.value} onChange={event => setProfileFactDrafts(current => ({ ...current, [draftKey]: event.target.value.slice(0, 1000) }))} aria-label={`Correct ${field}`} />
+        </label>
+        <button className="secondary" onClick={() => saveGuidedFactValue(agentId, field, fact, draftKey)}>Save</button>
+        <button className="icon-btn" title="Delete profile detail" aria-label={`Delete ${field}`} onClick={() => { if (confirm(`Delete this ${field} profile detail?`)) deleteGuidedFact(agentId, field); }}><Trash2 size={14}/></button>
+      </div>
+      <small>{fact.confirmationStatus} · {fact.source === "user_voice" ? "Voice answer" : fact.source === "user_text" ? "Typed or corrected by you" : fact.source} · {fact.sensitivity === "sensitive" ? "Sensitive" : "Standard"} · Updated {new Date(fact.updatedAt).toLocaleDateString()} · Last reviewed {fact.lastReviewedAt ? new Date(fact.lastReviewedAt).toLocaleDateString() : "not yet reviewed"}</small>
+      <details className="profile-access-details">
+        <summary>Access, sharing and retention</summary>
+        <label className="checkline"><input type="checkbox" checked={fact.access.allowCentralBrain} onChange={event => updateGuidedFactAccess(agentId, field, { ...fact.access, allowCentralBrain: event.target.checked, allowRemoteUse: event.target.checked ? fact.access.allowRemoteUse : false })}/> Allow Central Brain to use this fact locally</label>
+        <label>Permitted specialist agents<select multiple value={fact.access.allowedAgents} onChange={event => {
+          const allowedAgents = Array.from(event.currentTarget.selectedOptions).map(option => option.value as AgentId);
+          const allowedGroups = [...new Set(allowedAgents.flatMap(id => PROFILE_AGENT_GROUPS[id] || []))];
+          updateGuidedFactAccess(agentId, field, { ...fact.access, allowedAgents, allowedGroups, allowRemoteUse: allowedAgents.length && allowedGroups.length ? fact.access.allowRemoteUse : false });
+        }} aria-label={`Permitted agents for ${field}`}>{AGENTS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <label>Permitted data groups<select multiple value={fact.access.allowedGroups} onChange={event => {
+          const allowedGroups = Array.from(event.currentTarget.selectedOptions).map(option => option.value as ProfileFact["access"]["allowedGroups"][number]);
+          updateGuidedFactAccess(agentId, field, { ...fact.access, allowedGroups, allowRemoteUse: allowedGroups.length ? fact.access.allowRemoteUse : false });
+        }} aria-label={`Permitted data groups for ${field}`}><option value="tasks">Tasks & planning</option><option value="study">Study</option><option value="health">Health & wellbeing</option><option value="money">Finance</option><option value="personal">Personal</option><option value="documents">Documents</option></select></label>
+        <label className="checkline"><input type="checkbox" checked={fact.access.allowRemoteUse} disabled={!fact.access.allowCentralBrain || !fact.access.allowedAgents.length || !fact.access.allowedGroups.length || !sensitiveConsentGranted} onChange={event => updateGuidedFactAccess(agentId, field, { ...fact.access, allowRemoteUse: event.target.checked })}/> Allow this fact to be sent to the configured online AI service</label>
+        {fact.sensitivity === "sensitive" && <small>Remote use also requires active {fact.consentKey || "category"} consent. Revoking consent disables remote access immediately.</small>}
+        <small>Remote use additionally requires Online AI, Personal sharing and the relevant specialist data-group sharing setting. Turning those settings off blocks the request.</small>
+        <label>Retention<select value={fact.retentionPolicy === "expires" ? "one-year" : "until-deleted"} onChange={event => {
+          const expiresAt = event.target.value === "one-year" ? new Date(Date.now() + 365 * 86400000).toISOString() : undefined;
+          changeGuidedFact(agentId, field, { retentionPolicy: event.target.value === "one-year" ? "expires" : "until_deleted", expiresAt });
+        }}><option value="until-deleted">Keep until I delete it</option><option value="one-year">Delete after one year</option></select></label>
+        {fact.access.purpose && <small>Purpose: {fact.access.purpose}</small>}
+      </details>
+    </div>;
+  };
+  const exportGuidedProfile = async () => {
+    if (!confirm("Export only your guided profile in an encrypted file? It includes personal and any sensitive details you chose to save.")) return;
+    try { const exportProfile = recordProfileAudit(personalProfile, { action: "profile_exported", actor: "user", detail: "The user exported an encrypted copy of the structured profile." }); setData(current => ({ ...current, personalProfile: exportProfile })); await exportPersonalProfile(exportProfile); setToast("Encrypted profile export is ready to share or save."); }
+    catch (error) { setToast(error instanceof Error ? error.message : "Profile export could not be created."); }
+  };
   const profileField = (k: keyof Profile, label: string, type = "text", options?: string[]) => (
     <label>{label}
       {options
@@ -1275,6 +1844,27 @@ export default function App() {
                     {!orderedConversations.length && <p className="muted">Your saved conversations will appear here.</p>}
                   </div>
                 </div>}
+                {(onboardingState.status === "not_started" || onboardingState.status === "awaiting_consent") && <div className="lifeos-onboarding card" role="region" aria-labelledby="onboarding-title">
+                  <div className="onboarding-heading"><span className="onboarding-icon"><Sparkles size={18}/></span><div><small className="eyebrow">CENTRAL BRAIN · PERSONAL SETUP</small><h3 id="onboarding-title">Let's get to know you</h3></div></div>
+                  <p>Before the normal conversation begins, I can ask a few optional questions one at a time. You can answer by voice, type instead, skip anything, or stop at any point. Your answers are saved in your encrypted local profile. Health, financial and relationship details require separate consent.</p>
+                  <div className="actions"><button className="primary" disabled={speaking} onClick={() => void acceptOnboarding()}><Mic size={14}/> Begin voice questions</button><button className="secondary" onClick={deferOnboarding}>Later</button><button className="text-link" onClick={declineOnboarding}>No thanks</button></div>
+                </div>}
+                {onboardingState.status === "deferred" && <div className="lifeos-onboarding card" role="region" aria-label="Profile setup postponed">
+                  <div className="onboarding-heading"><span className="onboarding-icon"><Sparkles size={18}/></span><div><small className="eyebrow">OPTIONAL PERSONAL SETUP</small><h3>Profile questions postponed</h3></div></div>
+                  <p>Your normal Life-OS conversation is available. You can start the optional one-question-at-a-time profile interview whenever you are ready.</p>
+                  <div className="actions"><button className="primary" onClick={startGuidedOnboardingFromSettings}>Start profile questions</button></div>
+                </div>}
+                {onboardingState.status === "in_progress" && <div className="lifeos-onboarding card" role="region" aria-labelledby="onboarding-question-title">
+                  <div className="onboarding-heading"><span className="onboarding-icon"><Sparkles size={18}/></span><div><small className="eyebrow">{onboardingState.mode === "returning" ? "ONE OPTIONAL FOLLOW-UP" : "GUIDED PROFILE · ONE QUESTION AT A TIME"}</small><h3 id="onboarding-question-title">{activeOnboardingQuestion?.text || "Continue your profile questions"}</h3></div></div>
+                  {onboardingState.mode !== "returning" && <small className="muted">{onboardingState.completedQuestionIds.length} answered · {onboardingQuestionCount(personalProfile)} profile questions available across the areas you selected</small>}
+                  {listening && <div className="voice-status" role="status"><span className="companion-status__dot"/><span>{liveTranscript || "Listening for your answer…"}</span></div>}<form className="onboarding-answer-form" onSubmit={event => { event.preventDefault(); const answer = onboardingAnswer.trim(); if (!answer) return; setOnboardingAnswer(""); void handleOnboardingAnswer(answer, "user_text"); }}><input value={onboardingAnswer} onChange={event => setOnboardingAnswer(event.target.value)} placeholder="Type an answer, or answer by voice…" aria-label="Your profile answer"/><button className="secondary" disabled={!onboardingAnswer.trim()}>Send answer</button></form>
+                  <div className="actions"><button className="primary" disabled={speaking || listening} onClick={() => void startOnboardingVoice(onboardingState.currentQuestionId)}><Mic size={14}/> {voicePaused ? "Resume voice answer" : "Answer by voice"}</button><button className="secondary" onClick={() => void handleOnboardingAnswer("skip", "user_text")}>Skip question</button><button className="text-link" onClick={continueWithoutOnboarding}>Pause and continue</button></div>
+                </div>}
+                {onboardingState.status === "paused" && onboardingState.consent === "accepted" && <div className="lifeos-onboarding card" role="region" aria-label="Paused profile setup">
+                  <div className="onboarding-heading"><span className="onboarding-icon"><Sparkles size={18}/></span><div><small className="eyebrow">PROFILE SETUP PAUSED</small><h3>Your answers are saved</h3></div></div>
+                  <p>You can resume the remaining questions when you are ready. Pausing does not remove any information you have already confirmed.</p>
+                  <div className="actions"><button className="primary" onClick={() => void resumeOnboarding()}>Resume profile questions</button><button className="secondary" onClick={continueWithoutOnboarding}>Continue to Life-OS</button></div>
+                </div>}
                 <div className="messages companion-messages" aria-live="polite" aria-relevant="additions text" aria-label="Conversation messages">
                   {activeChats.length === 0 && <div className="welcome companion-welcome"><CompanionOrb state="idle" size="compact"/><h3>I'm ready to help.</h3><p>Ask naturally. I'll coordinate the right Life-OS capabilities behind the scenes.</p></div>}
                   {activeChats.map(m => (
@@ -1302,6 +1892,7 @@ export default function App() {
                 </div>
                 {speaking && <div className="companion-playback" role="status"><div><span className="companion-playback-dot"/> Speaking response</div><div className="companion-playback-track"><span style={{ width: `${speakingText.length ? Math.min(100, (speechPosition / speakingText.length) * 100) : 0}%` }}/></div><button className="icon-btn" onClick={() => void stopSpeechOutput()} aria-label="Stop voice playback"><Square size={14}/></button></div>}
                 <div className="companion-compose-wrap">
+                  {!onboardingBlocksConversation && <>
                   {listening && <div className="voice-status" role="status"><span className="companion-status__dot"/><span>{liveTranscript || "Listening is active for this session. Speak naturally to interrupt a reply."}</span><span className="voice-activity-meter" aria-label={`Microphone activity ${Math.round(voiceInputLevel * 100)} percent`}><i style={{ transform: `scaleX(${voiceInputLevel})` }}/></span></div>}
                   <form className="companion-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
                     <input value={q} onChange={event => setQ(event.target.value)} placeholder="Message your AI Companion…" aria-label="Message your AI Companion" />
@@ -1309,6 +1900,7 @@ export default function App() {
                     <button className="primary companion-send" disabled={busy || !q.trim()} aria-label="Send message"><Send size={17}/></button>
                   </form>
                   <div className="companion-compose-footer"><span>Private records stay local unless you explicitly enable and approve sharing.</span><div className="companion-quick-voice" role="group" aria-label="Companion voice selection"><button type="button" title={d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.male ? "Use assigned male voice" : "Assign a male voice in Settings first"} disabled={!d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.male} className={(d.settings.voiceGender || "system") === "male" ? "active" : ""} aria-pressed={(d.settings.voiceGender || "system") === "male"} onClick={() => settings({ voiceGender: "male" })}>Male</button><button type="button" title={d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.female ? "Use assigned female voice" : "Assign a female voice in Settings first"} disabled={!d.settings.voiceProfiles?.[d.settings.voiceOutputLanguage || "en"]?.female} className={(d.settings.voiceGender || "system") === "female" ? "active" : ""} aria-pressed={(d.settings.voiceGender || "system") === "female"} onClick={() => settings({ voiceGender: "female" })}>Female</button><button type="button" className={(d.settings.voiceGender || "system") === "system" ? "active" : ""} aria-pressed={(d.settings.voiceGender || "system") === "system"} onClick={() => settings({ voiceGender: "system" })}>Auto</button></div><button className="text-link" type="button" onClick={() => setPage("settings")}>Voice settings</button></div>
+                  </>}
                 </div>
                 <small className="muted">Important decisions should be checked. Suggestions that change your records always require your approval.</small>
               </div>
@@ -1319,7 +1911,7 @@ export default function App() {
                 <button className="companion-context-card" onClick={() => void send("Summarise my latest reports, insights and important findings.")}><span className="context-icon"><ChartNoAxesCombined size={17}/></span><b>Insights</b><strong>{d.findings.length}</strong><small>Recorded findings</small></button>
                 <button className="companion-context-card" onClick={() => void send("Show and review my saved global opportunities.")}><span className="context-icon"><Bookmark size={17}/></span><b>Opportunities</b><strong>{savedOpportunities.length}</strong><small>Saved listings</small></button>
               </div>
-              <GlobalOpportunities opportunities={opportunityCandidates} savedIds={savedOpportunityIds} remindedIds={(d.opportunityReminders||[]).map(item=>item.opportunityId)} canRefresh={Boolean(authSession?.access_token && autonomyServiceActive && d.autonomyPreferences?.enabled)} refreshing={opportunityRefreshing} onRefresh={() => void refreshGlobalOpportunities()} onSave={saveOpportunity} onReminder={toggleOpportunityReminder} />
+              <GlobalOpportunities opportunities={opportunityCandidates} savedIds={savedOpportunityIds} remindedIds={(d.opportunityReminders||[]).map(item=>item.opportunityId)} canRefresh={Boolean(authSession?.access_token && autonomyServiceActive)} refreshing={opportunityRefreshing} scanStatus={opportunityScanStatus} onRefresh={() => void refreshGlobalOpportunities()} onSave={saveOpportunity} onReminder={toggleOpportunityReminder} />
 
               <div className="companion-workspace card">
                 <div><small className="eyebrow">YOUR PERSONAL WORKSPACE</small><h2>Life areas, in one place</h2><p className="muted">Manage the records behind your Companion's guidance. You never need to choose or message an individual agent.</p></div>
@@ -1373,6 +1965,7 @@ export default function App() {
           {page === "life" && lifeView === "planner" && <>
             {head("My Day", "Timetable, tasks, routines and reminders.")}
             <div className="actions">{addButton("Add task", "task")}<button className="secondary" onClick={() => setPage("settings")}><Bell size={14} /> Reminder settings</button></div>
+            <CalendarIntegration token={authSession?.access_token || ""} notify={setToast} />
             <div className="stats">{stat("Open", pending.length, "Tasks")}{stat("Completed", done.length, "Tasks")}{stat("Due today", pending.filter(t => t.due === today()).length, "Tasks")}</div>
             <div className="card">{sorted.map(taskRow)}</div>
             <h2>Daily routines & habits</h2>
@@ -1458,8 +2051,9 @@ export default function App() {
           {page === "settings" && <>
             {head("Settings & Privacy", "AI modes, permissions, backups and security.")}
             <h2>Connected services</h2>
+            <SystemReadiness token={authSession?.access_token || ""} />
             <div className="card settings">
-              <p className="muted">Google Calendar, Gmail and Google Tasks authentication/connectors are intentionally not included. Life-OS does not request Google sign-in or store Google tokens.</p>
+              <p className="muted">Google Calendar is connected separately through the official OAuth flow. Calendar tokens are encrypted on the Worker; event changes require confirmation. Gmail and Google Tasks are not connected by this build.</p>
               <div className="between"><b><CloudSun size={15}/> Weather & location</b><button className="secondary" disabled={integrationBusy} onClick={() => void checkWeather()}>Use current location</button></div>
               <p className="muted">Current-location weather asks Android for location only when you choose it. City weather below needs internet but does not need location permission.</p>
               <form className="actions" onSubmit={event => { event.preventDefault(); void checkCityWeather(); }}><input value={weatherCity} onChange={event => setWeatherCity(event.target.value)} placeholder="Enter a city (e.g. Kollam)"/><button className="secondary" disabled={integrationBusy || !weatherCity.trim()}>Check city weather</button></form>
@@ -1468,6 +2062,32 @@ export default function App() {
               <p className="muted">Email and password account access is supported when the Supabase project is configured. External account connectors are separate and are not connected.</p>
             </div>
             <PermissionCenter d={d} setData={setData} />
+            <h2>Central Brain profile</h2>
+            <div className="card settings">
+              <p className="muted">Your profile uses the existing encrypted Life-OS vault and is not a second memory database. Core profile facts, specialist-agent details, temporary conversation context and permission records remain separate. Each fact tracks its source, confirmation, sensitivity, purpose, access scope, retention and last update. Remote AI access is off by default for guided profile facts.</p>
+              <div className="between"><b>{Object.keys(personalProfile.facts).length} personal detail(s) · {Object.values(personalProfile.agentProfiles).reduce((count, rows) => count + Object.keys(rows || {}).length, 0)} agent detail(s)</b><button className="secondary" onClick={startGuidedOnboardingFromSettings}>Start or resume profile questions</button></div>
+              {profileAccountMismatch && <div className="profile-pending-changes"><b>Local profile belongs to a different account</b><small>Life-OS keeps this profile on this device, but will not send its facts or personal memories to the currently signed-in account. Link it only if you are intentionally moving this local profile to this account.</small><button className="secondary" onClick={() => { if (!authSession?.user?.id || !confirm("Link this local profile to the currently signed-in account? This allows profile facts to be considered for online use only when each fact and sharing permission also allows it.")) return; setData(current => { const profile = current.personalProfile || createInitialPersonalProfile(); const now = new Date().toISOString(); return { ...current, personalProfile: recordProfileAudit({ ...profile, ownerAccountId: authSession.user.id, accountBoundAt: now }, { action: "access_changed", field: "account_binding", actor: "user", detail: "The user explicitly linked the local profile to the currently signed-in account." }, now) }; }); setToast("Local profile linked to this account. Individual fact permissions still apply."); }}>Link profile to this account</button></div>}
+              {!profileAccountMismatch && personalProfile.ownerAccountId && <small>Profile linked to the current account. Personal facts remain local unless their individual and global sharing permissions allow remote use.</small>}
+              <div className="profile-quality" role="status"><b>Profile review · {profileQuality.completionPercent}% of selected questions confirmed</b><small>{profileQuality.complete} confirmed fact(s) · {profileQuality.pending} item(s) awaiting confirmation · {profileQuality.skipped} skipped question(s) · {profileQuality.unanswered} unanswered question(s) · {profileQuality.stale} detail(s) due for review · {profileQuality.configuredAgents}/{profileQuality.selectedAgents} selected agent profiles configured</small>{profileQuality.issues.length > 0 ? profileQuality.issues.map((issue, index) => <small key={index}>{issue}</small>) : <small>No profile integrity issues detected in the saved structured profile.</small>}</div>
+              {staleProfileFacts.length > 0 && <div className="profile-pending-changes"><b>Details to review</b><small>These details have not been reviewed for at least 180 days. Reviewing confirms whether they are still accurate; it does not share them remotely.</small>{staleProfileFacts.slice(0, 20).map(item => <div className="list-row" key={`${item.agentId || "core"}:${item.field}`}><span className="grow"><b>{item.agentId ? `${AGENTS.find(agent => agent.id === item.agentId)?.name || item.agentId} · ` : ""}{item.field.replace(/([A-Z])/g, " $1")}</b><small>{item.ageDays} days since last review · {item.fact.confirmationStatus}</small></span><button className="secondary" onClick={() => { setData(current => ({ ...current, personalProfile: reviewProfileFact(current.personalProfile || createInitialPersonalProfile(), item.field, item.agentId) })); setToast("Profile detail marked as reviewed."); }}>Review now</button></div>)}</div>}
+              {personalProfile.pendingChanges.length > 0 && <div className="profile-pending-changes"><b>Profile changes awaiting your approval</b>{personalProfile.pendingChanges.map(proposal => { const stale = isProfileChangeStale(personalProfile, proposal); return <div className="list-row" key={proposal.id}><span className="grow">{proposal.agentId ? `${AGENTS.find(agent => agent.id === proposal.agentId)?.name || proposal.agentId} · ` : ""}{proposal.field.replace(/([A-Z])/g, " $1")} → <b>{proposal.value}</b><small>Proposed {new Date(proposal.createdAt).toLocaleString()} · the saved value has not been replaced.{stale ? " This proposal is out of date because the saved fact changed afterward." : ""}</small></span><button className="secondary" disabled={stale} onClick={() => { const next = resolveProfileChange(personalProfile, proposal.id, true); const profileField: Record<string, keyof Profile> = { goals: "goals", routine: "routine", interests: "interests" }; const mappedField = profileField[proposal.field]; setData(current => ({ ...current, personalProfile: next, ...(!proposal.agentId && proposal.field === "preferredName" ? { settings: { ...current.settings, name: proposal.value } } : !proposal.agentId && mappedField ? { settings: { ...current.settings, profile: { ...current.settings.profile, [mappedField]: proposal.value } } } : !proposal.agentId && proposal.field === "location" ? { settings: { ...current.settings, manualWeatherCity: proposal.value } } : {}) })); setToast("Profile change confirmed."); }}>Approve</button><button className="secondary" onClick={() => { setData(current => ({ ...current, personalProfile: resolveProfileChange(current.personalProfile || createInitialPersonalProfile(), proposal.id, false) })); setToast(stale ? "Out-of-date proposal discarded; the latest saved detail was kept." : "Profile change rejected; the saved value was kept."); }}>{stale ? "Discard stale proposal" : "Keep existing"}</button></div>; })}</div>}
+              <h3>Personal profile facts</h3>
+              {Object.entries(personalProfile.facts).length ? Object.entries(personalProfile.facts).map(([key, fact]) => renderProfileFact(undefined, key, fact)) : <p className="muted">No structured personal facts have been saved yet.</p>}
+              <h3>Specialist agent profiles</h3>
+              {Object.entries(personalProfile.agentProfiles).length ? Object.entries(personalProfile.agentProfiles).flatMap(([agentId, rows]) => Object.entries(rows || {}).map(([key, fact]) => renderProfileFact(agentId as AgentId, key, fact))) : <p className="muted">No specialist-specific profile details have been saved yet.</p>}
+              <h3>Consent and sensitive information</h3>
+              <p className="muted">Health, finance and relationship data require separate consent. Consent authorises collection for the stated purpose; it does not automatically permit remote AI sharing. Revoking consent blocks the related sensitive facts from profile context and disables their remote-use setting.</p>
+              {(["health", "finance", "relationships"] as const).map(key => {
+                const record = personalProfile.consentRecords[key];
+                const title = key === "health" ? "Health & accessibility" : key === "finance" ? "Financial goals and budgeting" : "Relationships and personal responsibilities";
+                return <div className="list-row" key={key}><span className="grow"><b>{title}</b><small>Consent: {record.status.replace(/_/g, " ")} · updated {new Date(record.updatedAt).toLocaleDateString()}</small><small>{record.purpose}</small>{personalProfile.consentHistory[key].length > 0 && <small>Recent consent history: {personalProfile.consentHistory[key].slice(-3).map(event => `${event.status.replace(/_/g, " ")} · ${new Date(event.decidedAt).toLocaleDateString()}`).join("; ")}</small>}</span>{personalProfile.consents[key] === true ? <button className="danger" onClick={() => { setData(current => ({ ...current, personalProfile: setProfileConsent(current.personalProfile || createInitialPersonalProfile(), key, false) })); setToast(`${title} consent revoked. Remote use is disabled.`); }}>Revoke</button> : <button className="secondary" onClick={() => { setData(current => ({ ...current, personalProfile: setProfileConsent(current.personalProfile || createInitialPersonalProfile(), key, true) })); setToast(`${title} consent granted. You can still skip individual questions.`); }}>Allow collection</button>}</div>;
+              })}
+              <details className="profile-access-details"><summary>Profile activity history · {personalProfile.auditTrail.length} event(s)</summary><small>History records actions and timestamps only. It does not retain the previous or new values of deleted or changed facts.</small>{[...personalProfile.auditTrail].slice(-20).reverse().map(event => <div className="list-row" key={event.id}><span className="grow"><b>{event.action.replace(/_/g, " ")}</b><small>{event.field ? `${event.agentId ? `${event.agentId} · ` : ""}${event.field} · ` : ""}{new Date(event.at).toLocaleString()} · {event.actor}</small>{event.detail && <small>{event.detail}</small>}</span></div>)}{personalProfile.auditTrail.length === 0 && <small>No profile activity has been recorded yet.</small>}</details>
+              <div className="actions">
+                <button className="secondary" onClick={() => void exportGuidedProfile()}><Download size={14}/> Export encrypted profile</button>
+                <button className="danger" onClick={() => { if (confirm("Delete all details collected through guided profile setup, pending changes and consent records? This does not delete tasks, conversations, free-form memories or your existing My Style preferences.")) { const emptyProfile = { ...createInitialPersonalProfile(), legacyMigrationComplete: true }; const deletedProfile = recordProfileAudit(emptyProfile, { action: "profile_deleted", actor: "user", detail: "Structured guided profile facts, proposals and consent state were deleted. No deleted values are retained." }); setData(current => ({ ...current, personalProfile: deletedProfile, onboarding: createInitialOnboardingState(), settings: { ...current.settings, name: "" } })); setProfileFactDrafts({}); setToast("Guided profile details, pending profile changes and consent records were deleted from the local profile."); } }}>Delete guided profile data</button>
+              </div>
+            </div>
             <h2>Personal memory</h2>
             <div className="card settings">
               <p className="muted">Memories are encrypted with your local vault. Each memory records whether you stated it or confirmed an assistant suggestion. Inferred patterns are kept distinct from facts. Private and sensitive memories never enter online AI context. Shareable memories are used only when Personal goals sharing is enabled; the assistant must ask when information is uncertain or a new purpose is involved.</p>
@@ -1519,7 +2139,7 @@ export default function App() {
                 <label>Weekly review time<input type="time" value={d.settings.weeklyTime || "18:00"} onChange={e => settings({ weeklyTime: e.target.value })} /></label>
               </div>
               <p className="muted">Scheduled check-ins use Android notifications while the app is inactive. They do not activate the microphone or record in the background. Tap a notification to open its guided conversation.</p>
-              <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => settings({ name: e.target.value })} /></div>
+              <div className="row"><b>Profile name</b><input placeholder="Your name" value={d.settings.name} onChange={e => { const value = e.target.value; setData(current => { const personalProfile = current.personalProfile || createInitialPersonalProfile(); const facts = { ...personalProfile.facts }; let next = personalProfile; if (value.trim() && isSafeProfileValue(value)) { const previous = facts.preferredName; facts.preferredName = { ...makeProfileFact(value, "user_text"), ...(previous ? { createdAt: previous.createdAt, revision: (previous.revision || 1) + 1 } : {}) }; next = recordProfileAudit({ ...personalProfile, facts }, { action: previous ? "fact_updated" : "fact_created", field: "preferredName", source: "user_text", detail: "Preferred name changed directly in Settings." }); } else if (!value.trim()) { delete facts.preferredName; if (personalProfile.facts.preferredName) next = deleteProfileFact(personalProfile, "preferredName"); } else { setToast("That value cannot be saved in a profile field. Do not enter passwords or verification codes."); return current; } return { ...current, settings: { ...current.settings, name: value }, personalProfile: next }; }); }} /></div>
               <div className="row"><b>Appearance</b><select value={d.settings.theme} onChange={e => settings({ theme: e.target.value })}><option value="dark">Dark</option><option value="light">Light</option></select></div>
               <div className="row">
                 <b>Backup & restore</b>
@@ -1558,7 +2178,7 @@ export default function App() {
             </div>
             <h2>AI Companion voice studio</h2>
             <div className="card settings">
-              <p className="muted">Voice input uses the Android speech-recognition service when available. Speech output uses the installed system text-to-speech engine. The microphone starts only after you explicitly start a session or enable automatic start. Background continuation is off by default and, when enabled, is shown by Android's ongoing microphone notification.</p>
+              <p className="muted">Voice input uses the installed Android speech-recognition service when available. Speech output uses the installed system text-to-speech engine. Life-OS does not interrupt speech on raw microphone activity; it waits for a recognised, sufficiently confident transcript. Background continuation is opt-in and uses Android's visible microphone foreground notification, but Android may stop it when the app task is dismissed or the system reclaims resources.</p>
               <CompanionVoiceSettings
                 voices={supportedVoices}
                 languages={supportedVoiceLanguages}
@@ -1577,7 +2197,7 @@ export default function App() {
               <Setting title="Start voice conversation automatically when Life-OS opens" detail="After you approve microphone access, Life-OS can start listening when the app opens and remains visible. It never secretly listens while closed." value={d.settings.voiceAutoStart === true} change={v => { void setAutomaticVoice(v); }} />
               <Setting title="Speak a short welcome greeting" detail="Read only one short greeting. It is not added to conversation history." value={d.settings.voiceAutoWelcome !== false} change={v => settings({ voiceAutoWelcome: v })} />
               <Setting title="Save voice transcripts to conversation history" detail="When off, spoken turns and their replies remain only in temporary on-screen memory for this app session. Audio recordings are never saved. Online requests may still be processed by your configured AI service when Online AI is enabled and your sharing settings allow it." value={d.settings.saveVoiceTranscripts !== false} change={v => settings({ saveVoiceTranscripts: v })} />
-              <Setting title="Continue an active voice session in the background" detail="When enabled, an explicitly started voice session may continue temporarily outside the app with an ongoing Android microphone notification, Pause and End voice actions. Open Life-OS to resume after pausing. Android may still stop it." value={d.settings.voiceContinueWhenBackground === true} change={v => settings({ voiceContinueWhenBackground: v })} />
+              <Setting title="Continue an active voice session in the background" detail="When enabled, an explicitly started voice session may continue while Life-OS is backgrounded with an ongoing Android microphone notification and Pause/End actions. Dismissing the app task, rebooting, permission revocation or Android resource policies can stop it; this setting does not provide an always-on wake word." value={d.settings.voiceContinueWhenBackground === true} change={v => settings({ voiceContinueWhenBackground: v })} />
               <div className="actions">{listening && <button className="secondary" onClick={toggleVoice}><MicOff size={14}/> Pause voice conversation</button>}{voicePaused && <button className="secondary" onClick={() => void toggleVoice()}><Mic size={14}/> Resume voice conversation</button>}{(listening || voicePaused) && <button className="danger" onClick={() => void endVoiceConversation()}>End voice session</button>}{speaking && <button className="secondary" onClick={() => void stopSpeechOutput()}><Square size={14}/> Stop speech</button>}<button className="secondary" onClick={() => setPage("home")}>Open AI Companion</button></div>
             </div>
             <h2>Accessibility & comfort</h2>
@@ -1592,9 +2212,9 @@ export default function App() {
       {formModal}
       {permissionRequest && <div className="shade permission-rationale-shade" role="presentation">
         <div className="modal permission-rationale" role="dialog" aria-modal="true" aria-labelledby="permission-rationale-title">
-          <div className="between"><h2 id="permission-rationale-title">{permissionRequest.permission === "microphone" ? "Enable voice conversation" : permissionRequest.permission === "location" ? "Use your location for weather" : permissionRequest.permission === "usage-stats" ? "Connect Digital Wellbeing" : permissionRequest.permission === "health-connect" ? "Connect Health Connect" : "Enable Life-OS notifications"}</h2><button className="icon-btn" disabled={permissionRequestBusy} onClick={cancelPermissionRequest} aria-label="Close"><X size={18}/></button></div>
+          <div className="between"><h2 id="permission-rationale-title">{permissionRequest.permission === "microphone" ? (permissionRequest.source === "onboarding" ? "Enable voice profile questions" : "Enable voice conversation") : permissionRequest.permission === "location" ? "Use your location for weather" : permissionRequest.permission === "usage-stats" ? "Connect Digital Wellbeing" : permissionRequest.permission === "health-connect" ? "Connect Health Connect" : "Enable Life-OS notifications"}</h2><button className="icon-btn" disabled={permissionRequestBusy} onClick={cancelPermissionRequest} aria-label="Close"><X size={18}/></button></div>
           <p>{permissionRequest.permission === "microphone"
-            ? "Life-OS needs microphone access to listen to your spoken commands and hold a natural voice conversation. Audio is used for the voice session you enable. You can pause voice at any time."
+            ? (permissionRequest.source === "onboarding" ? "Life-OS needs microphone access to listen to your answers during the optional guided profile questions. The microphone is used only for the voice session you start. You can skip questions, pause, or continue with typed answers." : "Life-OS needs microphone access to listen to your spoken commands and hold a natural voice conversation. Audio is used for the voice session you enable. You can pause voice at any time.")
             : permissionRequest.permission === "location"
               ? "Life-OS needs approximate or precise location only to identify the local weather forecast. Your coordinates are used for the weather request and are not saved to your personal records. You can cancel and enter a city instead."
               : permissionRequest.permission === "usage-stats"
@@ -1602,7 +2222,7 @@ export default function App() {
                 : permissionRequest.permission === "health-connect"
                   ? "Health Connect lets you choose which supported health categories Life-OS may read, such as steps, sleep or exercise. Android opens its own permissions screen. You can grant only the categories you approve and change them later. Actual health-record reading is added with the Health Connect SDK adapter in Phase 2."
                   : "Life-OS needs notification access to deliver the reminders and briefings you enabled, including events, assignments and medication schedules. Android may also have a separate notification-channel setting."}</p>
-          <div className="actions"><button className="secondary" disabled={permissionRequestBusy} onClick={cancelPermissionRequest}>Not now</button><button className="primary" disabled={permissionRequestBusy} onClick={() => void continuePermissionRequest()}>{permissionRequestBusy ? "Requesting…" : "Continue to Android permission"}</button></div>
+          <div className="actions"><button className="secondary" disabled={permissionRequestBusy} onClick={cancelPermissionRequest}>Not now</button><button className="primary" disabled={permissionRequestBusy} onClick={() => void continuePermissionRequest()}>{permissionRequestBusy ? "Requesting…" : permissionRequest.source === "onboarding" ? "Allow microphone for onboarding" : "Continue to Android permission"}</button></div>
         </div>
       </div>}
       {toast && <div className="toast">{toast}<button onClick={() => setToast("")}>×</button></div>}

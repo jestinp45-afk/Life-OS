@@ -58,3 +58,32 @@ export function memoryLabel(memory: LifeMemory): string {
   if (memory.origin === "imported") return "Imported · needs review";
   return "You stated";
 }
+
+
+function memoryFingerprint(text: string): string {
+  return String(text || "").normalize("NFKC").toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Adds a memory once; an exact same-category duplicate updates the existing record instead. */
+export function upsertMemory(rows: any[], incoming: LifeMemory): { memories: LifeMemory[]; updatedExisting: boolean } {
+  const next = normaliseMemory(incoming);
+  const fingerprint = memoryFingerprint(next.text);
+  if (!fingerprint) return { memories: (rows || []).map(normaliseMemory), updatedExisting: false };
+  const existing = (rows || []).map(normaliseMemory).find(row => row.category === next.category && memoryFingerprint(row.text) === fingerprint);
+  if (!existing) return { memories: [next, ...(rows || []).map(normaliseMemory)], updatedExisting: false };
+  const merged: LifeMemory = {
+    ...existing,
+    text: next.text,
+    scope: next.scope,
+    sensitive: existing.sensitive || next.sensitive,
+    purpose: next.purpose || existing.purpose,
+    tags: [...new Set([...(existing.tags || []), ...(next.tags || [])])].slice(0, 12),
+    origin: next.origin,
+    certainty: next.certainty,
+    allowRemoteUse: next.scope === "shareable" && !existing.sensitive && !next.sensitive && next.allowRemoteUse,
+    updatedAt: new Date().toISOString(),
+    confirmedAt: next.confirmedAt || existing.confirmedAt,
+  };
+  return { memories: (rows || []).map(normaliseMemory).map(row => row.id === existing.id ? merged : row), updatedExisting: true };
+}

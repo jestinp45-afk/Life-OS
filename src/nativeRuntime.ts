@@ -10,7 +10,7 @@ export type DigitalWellbeingUsage = {
   appCount: number; source: string; limitations: string;
   apps: Array<{ packageName: string; appName: string; foregroundMs: number; lastUsedAt: number }>;
 };
-type SpeechResult = { text?: string; isFinal?: boolean; language?: string; error?: string; fatal?: boolean; rmsDb?: number; reason?: string };
+type SpeechResult = { text?: string; isFinal?: boolean; language?: string; confidence?: number; error?: string; fatal?: boolean; rmsDb?: number; reason?: string };
 export type BackgroundWorkStatus = {
   maintenanceState: string;
   autonomyState: string;
@@ -170,7 +170,7 @@ export async function addNativeVoiceSessionListener(
 }
 
 export async function startNativeSpeechRecognition(language: string, handlers: {
-  onText: (text: string, isFinal: boolean) => void;
+  onText: (text: string, isFinal: boolean, confidence?: number) => void;
   onSpeechStart?: () => void;
   onAudioLevel?: (level: number) => void;
   onSessionStopped?: () => void;
@@ -180,7 +180,7 @@ export async function startNativeSpeechRecognition(language: string, handlers: {
   let stopped = false;
   const handles: PluginListenerHandle[] = [];
   try {
-    handles.push(await NativeRuntime.addListener("speechResult", event => { if (!stopped && event.text) handlers.onText(event.text, event.isFinal === true); }));
+    handles.push(await NativeRuntime.addListener("speechResult", event => { if (!stopped && event.text) handlers.onText(event.text, event.isFinal === true, typeof event.confidence === "number" ? event.confidence : undefined); }));
     handles.push(await NativeRuntime.addListener("speechStart", () => { if (!stopped) handlers.onSpeechStart?.(); }));
     handles.push(await NativeRuntime.addListener("speechRms", event => { if (!stopped && typeof event.rmsDb === "number") handlers.onAudioLevel?.(normaliseSpeechRms(event.rmsDb)); }));
     handles.push(await NativeRuntime.addListener("speechError", event => { if (!stopped && event.error) handlers.onError(event.error, event.fatal === true); }));

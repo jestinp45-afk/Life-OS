@@ -6,6 +6,7 @@ import { today } from "./dates";
 import { deriveKey, newSalt, openBox, seal, type Box } from "./crypto";
 import type { Data } from "./types";
 import { sanitiseBrainRunHistory } from "./brain/trace";
+import { makeProfileFact, normaliseOnboardingState, normalisePersonalProfile } from "./onboarding";
 
 const KEY = "life-os-data-v1";
 const VAULT = "life-os-vault-v1";
@@ -15,6 +16,32 @@ export function normalize(raw: any): Data {
   const d: any = { ...initial, ...raw, settings: { ...initial.settings, ...(raw?.settings || {}) } };
   const old = raw?.settings || {};
   d.settings.profile = { ...initial.settings.profile, ...old.profile };
+  const personalProfile = normalisePersonalProfile(raw?.personalProfile);
+  // Reuse explicitly saved profile fields from earlier Life-OS versions so onboarding
+  // does not ask returning users to repeat details they have already entered.
+  const legacyProfile = raw?.settings?.profile || {};
+  const legacyFacts: Record<string, string> = {
+    preferredName: typeof raw?.settings?.name === "string" ? raw.settings.name : "",
+    goals: typeof legacyProfile.goals === "string" ? legacyProfile.goals : "",
+    routine: typeof legacyProfile.routine === "string" ? legacyProfile.routine : "",
+    interests: typeof legacyProfile.interests === "string" ? legacyProfile.interests : "",
+    location: typeof raw?.settings?.manualWeatherCity === "string" ? raw.settings.manualWeatherCity : "",
+  };
+  const mergedFacts = { ...personalProfile.facts };
+  for (const [field, value] of Object.entries(legacyFacts)) {
+    if (!mergedFacts[field] && value.trim()) mergedFacts[field] = makeProfileFact(value, "user_text");
+  }
+  d.personalProfile = { ...personalProfile, facts: mergedFacts };
+  d.onboarding = normaliseOnboardingState(raw?.onboarding);
+  // Do not force returning users with existing records through first-run onboarding.
+  // They can explicitly start the interview from Settings or the Home entry point.
+  const hasLegacyUserContext = !!raw && !raw.onboarding && (
+    !!raw.settings?.name || !!raw.settings?.profile?.about || !!raw.settings?.profile?.goals ||
+    !!raw.settings?.profile?.routine || !!raw.settings?.profile?.instructions ||
+    Object.entries(raw).some(([key, value]) => key !== "tasks" && Array.isArray(value) && value.length > 0) ||
+    (Array.isArray(raw.tasks) && (raw.tasks.length > 2 || raw.tasks.some((task: any) => task && (!['1', '2'].includes(String(task.id)) || task.done === true || !["Review today's priorities", "Focused learning session"].includes(String(task.title))))))
+  );
+  if (hasLegacyUserContext) d.onboarding = { ...d.onboarding, status: "deferred" };
   d.settings.share = { ...initial.settings.share, ...old.share };
   d.settings.voiceAutoStart = old.voiceAutoStart === true;
   d.settings.voiceAutoWelcome = old.voiceAutoWelcome !== false;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Data } from "./types";
 
 type Provider = "meta" | "youtube";
@@ -36,6 +36,7 @@ export default function SocialMedia({ d, setData, token, notify }: Props) {
   const [analytics, setAnalytics] = useState<any>(null);
   const [analyticsBusy, setAnalyticsBusy] = useState(false);
   const [analyticsTarget, setAnalyticsTarget] = useState("facebook");
+  const publishKeyRef = useRef<string | null>(null);
   const drafts = Array.isArray((d as any).socialDrafts) ? (d as any).socialDrafts : [];
   const activity = Array.isArray((d as any).socialActivity) ? (d as any).socialActivity : [];
 
@@ -83,7 +84,8 @@ export default function SocialMedia({ d, setData, token, notify }: Props) {
     if (!confirm(`${description}\n\nThis action will contact the external platform. Continue?`)) return;
     setBusy(true); setStatus("Approval received. Sending the request to the official platform API…");
     try {
-      const payload: any = { platform, message: message.trim() };
+      const actionKey = publishKeyRef.current || (publishKeyRef.current = crypto.randomUUID());
+      const payload: any = { platform, message: message.trim(), idempotencyKey: actionKey };
       if (platform === "facebook") payload.pageId = pageId.trim();
       if (platform === "instagram") { payload.imageUrl = imageUrl.trim(); payload.pageId = pageId.trim(); }
       if (platform === "whatsapp") { payload.phoneNumberId = phoneId.trim(); payload.recipient = recipient.trim(); }
@@ -91,8 +93,21 @@ export default function SocialMedia({ d, setData, token, notify }: Props) {
       setStatus(result.message || "The platform accepted the request.");
       setData(old => ({ ...old, socialActivity: [...((old as any).socialActivity || []), { id: `${Date.now()}`, platform, message: message.trim().slice(0, 180), externalId: result.id || "", createdAt: new Date().toISOString(), status: "accepted" }] } as Data));
       setMessage("");
+      publishKeyRef.current = null;
       notify("External platform accepted the action.");
-    } catch (error) { setStatus(error instanceof Error ? error.message : "The platform action failed."); }
+    } catch (error) {
+      const key = publishKeyRef.current;
+      const receipt = key ? await api(token, `/api/actions/status?key=${encodeURIComponent(key)}`).catch(() => null) : null;
+      if (receipt?.status === "succeeded") {
+        setStatus("The action ledger confirms the provider accepted this action. Check the destination post/message before composing another.");
+        publishKeyRef.current = null;
+      } else if (receipt?.status === "pending" || receipt?.status === "outcome-unknown") {
+        setStatus("The provider result is not conclusive. Check the destination account before trying again; Life-OS will not repeat this action automatically.");
+      } else if (receipt?.status === "failed") {
+        setStatus("The provider explicitly rejected this action. You can review the details and approve a new attempt.");
+        publishKeyRef.current = null;
+      } else setStatus(error instanceof Error ? error.message : "The platform action did not return a conclusive result. Check the destination account before approving another attempt.");
+    }
     finally { setBusy(false); }
   };
 
@@ -113,19 +128,19 @@ export default function SocialMedia({ d, setData, token, notify }: Props) {
       {!token && <p className="muted">Sign in to Life-OS before connecting external accounts.</p>}
     </section>
     <section className="card"><h3>Content composer</h3><p className="muted">Publishing is manual and requires a confirmation each time. YouTube connection and basic channel analytics are available; video upload is not enabled in this phase.</p>
-      <label>Destination<select value={platform} onChange={e => setPlatform(e.target.value)}><option value="facebook">Facebook Page post</option><option value="instagram">Instagram photo post</option><option value="whatsapp">WhatsApp Business message</option></select></label>
+      <label>Destination<select value={platform} onChange={e => { setPlatform(e.target.value); publishKeyRef.current = null; }}><option value="facebook">Facebook Page post</option><option value="instagram">Instagram photo post</option><option value="whatsapp">WhatsApp Business message</option></select></label>
       <label>Draft title<input value={draftTitle} onChange={e => setDraftTitle(e.target.value)} placeholder="Campaign / post title" /></label>
-      {platform === "facebook" && <label>Facebook Page ID<input value={pageId} onChange={e => setPageId(e.target.value)} placeholder="Your authorised Page ID" /></label>}
-      {platform === "instagram" && <><label>Facebook Page ID (linked Instagram account)<input value={pageId} onChange={e => setPageId(e.target.value)} placeholder="Page linked to your Instagram professional account" /></label><label>Public image URL<input value={imageUrl} onChange={e => setImageUrl(e.target.value)} placeholder="https://… (publicly accessible image)" /></label></>}
-      {platform === "whatsapp" && <><label>WhatsApp Business Phone Number ID<input value={phoneId} onChange={e => setPhoneId(e.target.value)} placeholder="Business phone-number ID" /></label><label>Recipient number<input value={recipient} onChange={e => setRecipient(e.target.value)} placeholder="International format, e.g. 919876543210" /></label></>}
+      {platform === "facebook" && <label>Facebook Page ID<input value={pageId} onChange={e => { setPageId(e.target.value); publishKeyRef.current = null; }} placeholder="Your authorised Page ID" /></label>}
+      {platform === "instagram" && <><label>Facebook Page ID (linked Instagram account)<input value={pageId} onChange={e => { setPageId(e.target.value); publishKeyRef.current = null; }} placeholder="Page linked to your Instagram professional account" /></label><label>Public image URL<input value={imageUrl} onChange={e => { setImageUrl(e.target.value); publishKeyRef.current = null; }} placeholder="https://… (publicly accessible image)" /></label></>}
+      {platform === "whatsapp" && <><label>WhatsApp Business Phone Number ID<input value={phoneId} onChange={e => { setPhoneId(e.target.value); publishKeyRef.current = null; }} placeholder="Business phone-number ID" /></label><label>Recipient number<input value={recipient} onChange={e => { setRecipient(e.target.value); publishKeyRef.current = null; }} placeholder="International format, e.g. 919876543210" /></label></>}
       <label>Planned publish time (local, optional)<input type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} /></label>
-      <label>Content / message<textarea rows={4} value={message} onChange={e => setMessage(e.target.value)} placeholder="Write your post or message…" /></label>
+      <label>Content / message<textarea rows={4} value={message} onChange={e => { setMessage(e.target.value); publishKeyRef.current = null; }} placeholder="Write your post or message…" /></label>
       <div className="actions"><button className="secondary" onClick={saveDraft}>Save draft</button><button className="primary" disabled={busy || !token} onClick={publish}>{busy ? "Working…" : platform === "whatsapp" ? "Approve & send" : "Approve & publish"}</button></div>
       {status && <p className="social-status" role="status">{status}</p>}
       {oauthUrl && <p><a href={oauthUrl} target="_blank" rel="noopener noreferrer">Open provider authorisation</a></p>}
     </section>
-    <section className="card"><div className="between"><h3>Saved drafts</h3><span className="state-pill">{drafts.length}</span></div>{drafts.length === 0 ? <p className="muted">No drafts yet. Saved drafts remain on this device until you remove them.</p> : <div className="social-drafts">{drafts.slice().reverse().map((draft: any) => <article key={draft.id}><div className="between"><b>{draft.title}</b><button className="danger" onClick={() => removeDraft(draft.id)}>Delete</button></div><small>{draft.platform} · {draft.status === "planned" && draft.scheduledAt ? `Planned ${new Date(draft.scheduledAt).toLocaleString()}` : `Saved ${new Date(draft.createdAt).toLocaleString()}`}</small><p>{draft.message}</p><button className="secondary" onClick={() => { setPlatform(draft.platform); setDraftTitle(draft.title); setMessage(draft.message); setImageUrl(draft.imageUrl || ""); setPageId(draft.pageId || ""); setPhoneId(draft.phoneId || ""); setRecipient(draft.recipient || ""); setScheduledAt(draft.scheduledAt || ""); }}>Edit in composer</button></article>)}</div>}</section>
-    <section className="card"><h3>Social performance</h3><p className="muted">Request recent account-level metrics from the connected platform. Availability depends on approved permissions and account type.</p><label>Analytics source<select value={analyticsTarget} onChange={e => setAnalyticsTarget(e.target.value)}><option value="facebook">Facebook Page</option><option value="instagram">Instagram professional account</option><option value="youtube">YouTube channel</option></select></label>{analyticsTarget !== "youtube" && <label>Facebook Page ID (used to locate the Page and linked Instagram account)<input value={pageId} onChange={e => setPageId(e.target.value)} placeholder="Authorised Page ID" /></label>}<button className="secondary" disabled={analyticsBusy || !token} onClick={loadAnalytics}>{analyticsBusy ? "Loading metrics…" : "Load recent analytics"}</button>{analytics && <pre className="social-status">{JSON.stringify(analytics.metrics || analytics, null, 2)}</pre>}</section>
+    <section className="card"><div className="between"><h3>Saved drafts</h3><span className="state-pill">{drafts.length}</span></div>{drafts.length === 0 ? <p className="muted">No drafts yet. Saved drafts remain on this device until you remove them.</p> : <div className="social-drafts">{drafts.slice().reverse().map((draft: any) => <article key={draft.id}><div className="between"><b>{draft.title}</b><button className="danger" onClick={() => removeDraft(draft.id)}>Delete</button></div><small>{draft.platform} · {draft.status === "planned" && draft.scheduledAt ? `Planned ${new Date(draft.scheduledAt).toLocaleString()}` : `Saved ${new Date(draft.createdAt).toLocaleString()}`}</small><p>{draft.message}</p><button className="secondary" onClick={() => { setPlatform(draft.platform); setDraftTitle(draft.title); setMessage(draft.message); setImageUrl(draft.imageUrl || ""); setPageId(draft.pageId || ""); setPhoneId(draft.phoneId || ""); setRecipient(draft.recipient || ""); setScheduledAt(draft.scheduledAt || ""); publishKeyRef.current = null; }}>Edit in composer</button></article>)}</div>}</section>
+    <section className="card"><h3>Social performance</h3><p className="muted">Request recent account-level metrics from the connected platform. Availability depends on approved permissions and account type.</p><label>Analytics source<select value={analyticsTarget} onChange={e => setAnalyticsTarget(e.target.value)}><option value="facebook">Facebook Page</option><option value="instagram">Instagram professional account</option><option value="youtube">YouTube channel</option></select></label>{analyticsTarget !== "youtube" && <label>Facebook Page ID (used to locate the Page and linked Instagram account)<input value={pageId} onChange={e => { setPageId(e.target.value); publishKeyRef.current = null; }} placeholder="Authorised Page ID" /></label>}<button className="secondary" disabled={analyticsBusy || !token} onClick={loadAnalytics}>{analyticsBusy ? "Loading metrics…" : "Load recent analytics"}</button>{analytics && <pre className="social-status">{JSON.stringify(analytics.metrics || analytics, null, 2)}</pre>}</section>
     <section className="card"><div className="between"><h3>Content calendar & activity</h3><span className="state-pill">{activity.length} actions</span></div>{drafts.filter((x: any) => x.scheduledAt).length === 0 ? <p className="muted">No planned content yet. Set a planned publish time when saving a draft.</p> : <div className="social-drafts">{drafts.filter((x: any) => x.scheduledAt).slice().sort((a: any,b: any) => a.scheduledAt.localeCompare(b.scheduledAt)).map((x: any) => <article key={x.id}><b>{x.title}</b><small>{new Date(x.scheduledAt).toLocaleString()} · {x.platform}</small><p>{x.message}</p></article>)}</div>}{activity.length > 0 && <div className="social-drafts">{activity.slice().reverse().slice(0,10).map((x: any) => <article key={x.id}><b>{x.platform} · {x.status}</b><small>{new Date(x.createdAt).toLocaleString()}</small><p>{x.message}</p></article>)}</div>}</section>
     <section className="card"><h3>Important platform limits</h3><ul><li>Meta permissions may require App Review, business verification, and a linked Instagram professional account.</li><li>WhatsApp messaging requires a configured WhatsApp Business Platform account, approved templates for applicable conversations, and recipient consent.</li><li>YouTube OAuth and basic channel analytics are supported; direct video upload is not enabled yet.</li><li>No personal WhatsApp scraping, unofficial automation, bulk unsolicited messaging, or background publishing is supported.</li></ul></section>
   </div>;

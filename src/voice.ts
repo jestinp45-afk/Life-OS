@@ -18,7 +18,7 @@ export function detectSpeechLanguage(text: string, fallback = "en-IN"): string {
   return fallback;
 }
 
-type SpeechAlternativeLike = { transcript: string };
+type SpeechAlternativeLike = { transcript: string; confidence?: number };
 type SpeechResultLike = { isFinal?: boolean; 0?: SpeechAlternativeLike };
 type SpeechEventLike = { resultIndex: number; results: ArrayLike<SpeechResultLike> };
 type RecognitionLike = {
@@ -35,7 +35,7 @@ type RecognitionLike = {
 type RecognitionConstructor = new () => RecognitionLike;
 
 export type VoiceSessionHandlers = {
-  onText: (text: string, detectedLanguage: string) => void;
+  onText: (text: string, detectedLanguage: string, confidence?: number) => void;
   onPartialText?: (text: string, detectedLanguage: string) => void;
   onSpeechStart?: () => void;
   onAudioLevel?: (level: number) => void;
@@ -53,7 +53,7 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
     let lastPartial = "";
     let detected = resolveSpeechLanguage(preferredLanguage, navigator.language);
     startNativeSpeechRecognition(detected, {
-      onText: (text, isFinal) => {
+      onText: (text, isFinal, confidence) => {
         if (stopped) return;
         if (!isFinal) {
           if (text && text !== lastPartial) { lastPartial = text; handlers.onSpeechStart?.(); }
@@ -66,7 +66,7 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
         if (!value) return;
         if (/^(auto|auto detect)$/i.test(preferredLanguage.trim())) detected = detectSpeechLanguage(value, detected);
         handlers.onLanguage?.(detected);
-        handlers.onText(value, detected);
+        handlers.onText(value, detected, confidence);
       },
       onSpeechStart: () => { handlers.onSpeechStart?.(); handlers.onAudioLevel?.(0.72); },
       onAudioLevel: level => handlers.onAudioLevel?.(level),
@@ -104,6 +104,7 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
   let pending = "";
+  let pendingConfidence: number | undefined;
   let detected = resolveSpeechLanguage(preferredLanguage, navigator.language);
   const automatic = /^(auto|auto detect)$/i.test(preferredLanguage.trim());
   let recognition: RecognitionLike | null = null;
@@ -125,10 +126,12 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
   const finishTurn = () => {
     clearTurn();
     const text = pending.trim();
+    const confidence = pendingConfidence;
     pending = "";
+    pendingConfidence = undefined;
     handlers.onPartialText?.("", detected);
     handlers.onAudioLevel?.(0);
-    if (text && !stopped) handlers.onText(text, detected);
+    if (text && !stopped && (confidence === undefined || confidence >= 0.25)) handlers.onText(text, detected, confidence);
   };
   const begin = () => {
     if (stopped || starting) return;
@@ -151,7 +154,7 @@ export function startVoiceSession(handlers: VoiceSessionHandlers, preferredLangu
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
         const phrase = result?.[0]?.transcript || "";
-        if (result?.isFinal) pending += `${phrase} `; else interim += phrase;
+        if (result?.isFinal) { pending += `${phrase} `; if (typeof result?.[0]?.confidence === "number") pendingConfidence = result[0].confidence; } else interim += phrase;
       }
       const sample = `${pending} ${interim}`.trim();
       if (automatic && sample) {
