@@ -543,6 +543,10 @@ public class NativeRuntimePlugin extends Plugin {
         ArrayList<String> values = bundle == null ? null : bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         if (values == null || values.isEmpty()) return;
         JSObject result = new JSObject(); result.put("text", values.get(0)); result.put("isFinal", isFinal); result.put("language", speechLanguage);
+        if (isFinal && bundle != null) {
+            float[] confidence = bundle.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
+            if (confidence != null && confidence.length > 0 && Float.isFinite(confidence[0])) result.put("confidence", Math.max(0d, Math.min(1d, confidence[0])));
+        }
         notifyListeners("speechResult", result);
     }
 
